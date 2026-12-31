@@ -47,7 +47,8 @@ To undo: delete the route. The admin port is never routed.
 
 ## 3. Usage in Orbit
 
-In Orbit, make an agent token with the scope `gateway`, put it and the `/api/agent` Access service token in
+In the Orbit repository, run `node scripts/admin.mjs agent-token gateway gateway` in `worker/` (token shown once).
+Put it and the `/api/agent` Access service token in
 `/etc/orbit-gateway/env`, and add to `gateway.json`:
 
 ```json
