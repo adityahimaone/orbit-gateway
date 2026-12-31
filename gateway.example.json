@@ -1,0 +1,47 @@
+{
+  "listen": "127.0.0.1:8787",
+  "admin_listen": "127.0.0.1:8788",
+  "database": "gateway.db",
+  "providers": [
+    {
+      "name": "deepseek",
+      "endpoints": { "chat": "https://api.deepseek.com", "messages": "https://api.deepseek.com/anthropic" },
+      "keys": [{ "label": "main", "env": "DEEPSEEK_API_KEY" }]
+    },
+    {
+      "name": "openrouter",
+      "endpoints": {
+        "chat": "https://openrouter.ai/api/v1",
+        "responses": "https://openrouter.ai/api/v1",
+        "messages": "https://openrouter.ai/api"
+      },
+      "auth": "bearer",
+      "keys": [{ "label": "main", "env": "OPENROUTER_API_KEY" }]
+    },
+    {
+      "name": "commandcode",
+      "endpoints": {
+        "chat": "https://api.commandcode.ai/provider/v1",
+        "responses": "https://api.commandcode.ai/provider/v1",
+        "messages": "https://api.commandcode.ai/provider"
+      },
+      "auth": "bearer",
+      "session_header": "CommandCode-Session-Id",
+      "keys": [{ "label": "main", "env": "COMMANDCODE_API_KEY" }],
+      "disabled": true
+    }
+  ],
+  "combos": [
+    {
+      "name": "coding",
+      "match": ["claude-*", "gpt-*"],
+      "steps": [
+        { "provider": "deepseek", "model": "REPLACE-with-a-deepseek-model-id" },
+        { "provider": "openrouter", "model": "REPLACE-with-an-openrouter-model-id" }
+      ]
+    }
+  ],
+  "agent_keys": [
+    { "name": "mac", "hash": "0000000000000000000000000000000000000000000000000000000000000000", "combos": ["coding"], "requests_per_minute": 120 }
+  ]
+}

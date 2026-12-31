@@ -1,0 +1,180 @@
+// Package ledger records what each request used. It never stores prompts or answers.
+package ledger
+
+import (
+	"context"
+	"database/sql"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// Entry is one request.
+type Entry struct {
+	At         time.Time
+	AgentKey   string
+	Combo      string
+	Provider   string
+	KeyLabel   string
+	Model      string
+	Client     string
+	Upstream   string
+	In         int64
+	Out        int64
+	CacheRead  int64
+	CacheWrite int64
+	CostUSD    float64
+	Priced     bool
+	Status     int
+	TTFBms     int64
+	TotalMs    int64
+	Attempts   int
+}
+
+// Ledger is the SQLite store.
+type Ledger struct {
+	db *sql.DB
+	mu sync.Mutex
+	// spent caches today's cost per agent key, so budgets need no query per request.
+	day   string
+	spent map[string]float64
+	now   func() time.Time
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS requests (
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, agent_key TEXT NOT NULL, combo TEXT NOT NULL,
+  provider TEXT NOT NULL, key_label TEXT NOT NULL, model TEXT NOT NULL, client TEXT NOT NULL, upstream TEXT NOT NULL,
+  tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL,
+  cost_usd REAL NOT NULL, priced INTEGER NOT NULL, status INTEGER NOT NULL,
+  ttfb_ms INTEGER NOT NULL, total_ms INTEGER NOT NULL, attempts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts);
+CREATE TABLE IF NOT EXISTS daily (
+  day TEXT NOT NULL, agent_key TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+  requests INTEGER NOT NULL, errors INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL,
+  cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cost_usd REAL NOT NULL, unpriced INTEGER NOT NULL,
+  PRIMARY KEY (day, agent_key, provider, model)
+);`
+
+// Open creates or opens the database. Days are counted in UTC.
+func Open(path string) (*Ledger, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(2)
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Ledger{db: db, spent: map[string]float64{}, now: time.Now}, nil
+}
+
+// Close closes the database.
+func (l *Ledger) Close() error { return l.db.Close() }
+
+func day(t time.Time) string { return t.UTC().Format(time.DateOnly) }
+
+// Add stores one request and folds it into the day's totals in one transaction.
+func (l *Ledger) Add(ctx context.Context, e Entry) error {
+	if e.At.IsZero() {
+		e.At = l.now()
+	}
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO requests (ts,agent_key,combo,provider,key_label,model,client,upstream,tokens_in,tokens_out,cache_read,cache_write,cost_usd,priced,status,ttfb_ms,total_ms,attempts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		e.At.Unix(), e.AgentKey, e.Combo, e.Provider, e.KeyLabel, e.Model, e.Client, e.Upstream, e.In, e.Out, e.CacheRead, e.CacheWrite, e.CostUSD, e.Priced, e.Status, e.TTFBms, e.TotalMs, e.Attempts); err != nil {
+		return err
+	}
+	failed, unpriced := 0, 0
+	if e.Status >= 400 {
+		failed = 1
+	}
+	if !e.Priced && e.In+e.Out > 0 {
+		unpriced = 1
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO daily VALUES (?,?,?,?,1,?,?,?,?,?,?,?)
+		ON CONFLICT(day,agent_key,provider,model) DO UPDATE SET requests=requests+1, errors=errors+excluded.errors,
+		tokens_in=tokens_in+excluded.tokens_in, tokens_out=tokens_out+excluded.tokens_out,
+		cache_read=cache_read+excluded.cache_read, cache_write=cache_write+excluded.cache_write,
+		cost_usd=cost_usd+excluded.cost_usd, unpriced=unpriced+excluded.unpriced`,
+		day(e.At), e.AgentKey, e.Provider, e.Model, failed, e.In, e.Out, e.CacheRead, e.CacheWrite, e.CostUSD, unpriced); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.day == day(e.At) {
+		if _, ok := l.spent[e.AgentKey]; ok {
+			l.spent[e.AgentKey] += e.CostUSD
+		}
+	}
+	return nil
+}
+
+// Spent returns what an agent key cost today.
+func (l *Ledger) Spent(ctx context.Context, agentKey string) (float64, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	today := day(l.now())
+	if l.day != today {
+		l.day, l.spent = today, map[string]float64{}
+	}
+	if v, ok := l.spent[agentKey]; ok {
+		return v, nil
+	}
+	var v float64
+	err := l.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(cost_usd),0) FROM daily WHERE day=? AND agent_key=?`, today, agentKey).Scan(&v)
+	if err == nil {
+		l.spent[agentKey] = v
+	}
+	return v, err
+}
+
+// Day is one day's total for one agent key, provider and model.
+type Day struct {
+	Day        string  `json:"day"`
+	AgentKey   string  `json:"agent_key"`
+	Provider   string  `json:"provider"`
+	Model      string  `json:"model"`
+	Requests   int64   `json:"requests"`
+	Errors     int64   `json:"errors"`
+	In         int64   `json:"tokens_in"`
+	Out        int64   `json:"tokens_out"`
+	CacheRead  int64   `json:"cache_read"`
+	CacheWrite int64   `json:"cache_write"`
+	CostUSD    float64 `json:"cost_usd"`
+	Unpriced   int64   `json:"unpriced"`
+}
+
+// Days returns the totals of the last n days, today included.
+func (l *Ledger) Days(ctx context.Context, n int) ([]Day, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT day,agent_key,provider,model,requests,errors,tokens_in,tokens_out,cache_read,cache_write,cost_usd,unpriced FROM daily WHERE day>=? ORDER BY day,agent_key,provider,model`,
+		day(l.now().AddDate(0, 0, 1-n)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Day{}
+	for rows.Next() {
+		var d Day
+		if err := rows.Scan(&d.Day, &d.AgentKey, &d.Provider, &d.Model, &d.Requests, &d.Errors, &d.In, &d.Out, &d.CacheRead, &d.CacheWrite, &d.CostUSD, &d.Unpriced); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// Prune drops single requests older than keepDays. Daily totals stay.
+func (l *Ledger) Prune(ctx context.Context, keepDays int) error {
+	_, err := l.db.ExecContext(ctx, `DELETE FROM requests WHERE ts<?`, l.now().AddDate(0, 0, -keepDays).Unix())
+	return err
+}

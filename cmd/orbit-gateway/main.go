@@ -1,0 +1,214 @@
+// Command orbit-gateway is a small AI model gateway: one address for every coding tool, with
+// fallback between providers, budgets and a usage ledger.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/adityahimaone/orbit-gateway/internal/config"
+	"github.com/adityahimaone/orbit-gateway/internal/connect"
+	"github.com/adityahimaone/orbit-gateway/internal/ledger"
+	"github.com/adityahimaone/orbit-gateway/internal/push"
+	"github.com/adityahimaone/orbit-gateway/internal/server"
+)
+
+var version = "dev"
+
+const help = `orbit-gateway <command>
+
+  serve    [-config gateway.json]          run the gateway (SIGHUP reloads the config)
+  check    [-config gateway.json]          validate the config and the key variables
+  key new                                  make an agent key and its hash
+  explain  [-config ...] -model NAME       show where a request would go
+  stats    [-config ...]                   show the last 30 days
+  connect  claude -url URL                 point Claude Code at the gateway (key in ORBIT_GATEWAY_KEY)
+  connect  codex  -url URL -model NAME     print the Codex settings
+  undo     claude                          put Claude Code back
+  version
+`
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "orbit-gateway:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, out io.Writer) error {
+	if len(args) == 0 {
+		fmt.Fprint(out, help)
+		return nil
+	}
+	cmd, rest := args[0], args[1:]
+	target := ""
+	if (cmd == "key" || cmd == "connect" || cmd == "undo") && len(rest) > 0 {
+		target, rest = rest[0], rest[1:]
+	}
+	fl := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	file := fl.String("config", "gateway.json", "config file")
+	model := fl.String("model", "", "model or combo name")
+	format := fl.String("format", "messages", "client format: chat, messages or responses")
+	base := fl.String("url", "", "gateway address")
+	if err := fl.Parse(rest); err != nil {
+		return err
+	}
+	switch {
+	case cmd == "version":
+		fmt.Fprintln(out, version)
+	case cmd == "serve":
+		return serve(*file)
+	case cmd == "check":
+		c, err := config.Load(*file, os.Getenv)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "ok: %d providers, %d combos, %d agent keys\n", len(c.Providers), len(c.Combos), len(c.AgentKeys))
+	case cmd == "key" && target == "new":
+		b := make([]byte, 32)
+		if _, err := rand.Read(b); err != nil {
+			return err
+		}
+		key := "ogw_" + base64.RawURLEncoding.EncodeToString(b)
+		sum := sha256.Sum256([]byte(key))
+		fmt.Fprintf(out, "key  (shown once, give it to the tool): %s\nhash (put it in the config):            %s\n", key, hex.EncodeToString(sum[:]))
+	case cmd == "explain" || cmd == "stats":
+		c, err := config.Load(*file, os.Getenv)
+		if err != nil {
+			return err
+		}
+		u := "http://" + c.AdminListen + "/admin/stats"
+		if cmd == "explain" {
+			u = "http://" + c.AdminListen + "/admin/explain?" + url.Values{"model": {*model}, "format": {*format}}.Encode()
+		}
+		res, err := (&http.Client{Timeout: 5 * time.Second}).Get(u)
+		if err != nil {
+			return fmt.Errorf("the gateway is not running on %s", c.AdminListen)
+		}
+		defer res.Body.Close()
+		_, err = io.Copy(out, res.Body)
+		return err
+	case (cmd == "connect" || cmd == "undo") && target == "claude":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		settings := filepath.Join(home, ".claude", "settings.json")
+		if cmd == "undo" {
+			return connect.Undo(settings)
+		}
+		key := os.Getenv("ORBIT_GATEWAY_KEY")
+		if *base == "" || key == "" {
+			return errors.New("needs -url and ORBIT_GATEWAY_KEY")
+		}
+		var headers []string
+		if id, secret := os.Getenv("CF_ACCESS_CLIENT_ID"), os.Getenv("CF_ACCESS_CLIENT_SECRET"); id != "" && secret != "" {
+			headers = []string{"CF-Access-Client-Id: " + id, "CF-Access-Client-Secret: " + secret}
+		}
+		if err := connect.Claude(settings, *base, key, headers); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Claude Code now uses the gateway. `orbit-gateway undo claude` puts it back.")
+	case cmd == "connect" && target == "codex":
+		if *base == "" || *model == "" {
+			return errors.New("needs -url and -model")
+		}
+		fmt.Fprint(out, connect.Codex(*base, *model, os.Getenv("CF_ACCESS_CLIENT_ID") != ""))
+	default:
+		fmt.Fprint(out, help)
+		return errors.New("unknown command")
+	}
+	return nil
+}
+
+func serve(file string) error {
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	c, err := config.Load(file, os.Getenv)
+	if err != nil {
+		return err
+	}
+	l, err := ledger.Open(c.Database)
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	defer l.Close()
+	s := server.New(c, l, log)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// No write timeout: answers stream for minutes. The idle timer on the upstream bounds them.
+	public := &http.Server{Addr: c.Listen, Handler: s.Public(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute}
+	admin := &http.Server{Addr: c.AdminListen, Handler: s.Admin(), ReadHeaderTimeout: 5 * time.Second}
+	failed := make(chan error, 2)
+	for _, h := range []*http.Server{public, admin} {
+		go func() {
+			if err := h.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				failed <- err
+			}
+		}()
+	}
+	log.Info("listening", "public", c.Listen, "admin", c.AdminListen)
+
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	prune := time.NewTicker(6 * time.Hour)
+	defer prune.Stop()
+	report := time.NewTicker(time.Duration(c.Orbit.IntervalSeconds) * time.Second)
+	defer report.Stop()
+	send := func() {
+		o := s.Config().Orbit
+		if o.URL == "" {
+			return
+		}
+		r, err := push.Build(ctx, s, version)
+		if err == nil {
+			err = push.Send(ctx, o, r)
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Warn("push to orbit failed", "error", err.Error())
+		}
+	}
+	go send()
+
+	for {
+		select {
+		case <-ctx.Done():
+			shut, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_ = admin.Shutdown(shut)
+			return public.Shutdown(shut)
+		case err := <-failed:
+			return err
+		case <-hup:
+			next, err := config.Load(file, os.Getenv)
+			if err != nil {
+				log.Error("reload refused, keeping the old config", "error", err.Error())
+				continue
+			}
+			s.SetConfig(next)
+			log.Info("config reloaded")
+		case <-prune.C:
+			if err := l.Prune(ctx, s.Config().KeepDays); err != nil {
+				log.Warn("prune failed", "error", err.Error())
+			}
+		case <-report.C:
+			go send()
+		}
+	}
+}
