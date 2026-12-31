@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up the Orbit Gateway ledger
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=orbit-gateway
+StateDirectory=orbit-gateway
+WorkingDirectory=/var/lib/orbit-gateway
+# One copy for each day of the week, so it never grows past seven.
+ExecStart=/bin/sh -c 'd=backup-$(date +%%a).db; rm -f "$d"; exec /usr/local/bin/orbit-gateway backup -config /etc/orbit-gateway/gateway.json -out "$d"'

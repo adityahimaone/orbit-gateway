@@ -19,6 +19,19 @@ Target (belum diukur, jadi kriteria lulus):
 
 Angka pembanding dari `ai-proxy/benchmark.md` (upstream tiruan, sekali jalan).
 
+### Hasil ukur (31 Desember 2026)
+
+Mesin pengembang 4 core, upstream tiruan di mesin yang sama, sekali jalan, 1000 request berurutan.
+
+| | Hasil | Target |
+|---|---|---|
+| RAM idle | 26 MB | < 40 MB |
+| RAM puncak, 20 stream paralel (`chat` / `messages`) | 34 / 37 MB | < 150 MB |
+| Tambahan latensi p50 tanpa terjemahan | sekitar 0,5 ms | < 2 ms |
+| Cold start | 17 ms | < 1 dtk |
+
+Token saver (`compact`) pada output asli: log tes, daftar file, dan log server berkurang 0 sampai 1%. Satu diff 74 KB berkurang 12%, seluruhnya karena pemotongan di atas 64 KB. Penghematannya kecil, jadi tetap mati secara default.
+
 ## 2. Keputusan arsitektur
 
 **Inti sendiri di Go, ditambah penerjemah format dari CLIProxyAPI sebagai library.**
