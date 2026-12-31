@@ -130,6 +130,23 @@ func TestKeysMadeInOrbit(t *testing.T) {
 	}
 }
 
+func TestTokenSaverSwitch(t *testing.T) {
+	file, p, env := setup(t)
+	now := time.Unix(1_800_000_000, 0)
+	accept := func(at int64, combo string) (string, *config.Config) {
+		text := fmt.Sprintf(`{"at":%d,"combos":{"main":%s}}`, at, combo)
+		return Accept(file, env, Change{Text: text, Proof: p.sign(t, Challenge("GW", text), 5, origin)}, now)
+	}
+	const steps = `"strategy":"fallback","steps":[{"provider":"p","model":"m"}]`
+	if code, c := accept(now.Unix(), `{`+steps+`,"compact":true}`); code != Applied || !c.Combos[0].Compact {
+		t.Fatalf("on: %q", code)
+	}
+	// Left out, the file decides again.
+	if code, c := accept(now.Unix()+1, `{`+steps+`}`); code != Applied || c.Combos[0].Compact {
+		t.Fatalf("left out: %q", code)
+	}
+}
+
 func TestNoOwnerNoChange(t *testing.T) {
 	file, p, env := setup(t)
 	os.Remove(filepath.Join(filepath.Dir(file), "owner.json"))
