@@ -49,6 +49,8 @@ type Agent struct {
 type Combo struct {
 	Strategy string        `json:"strategy"`
 	Steps    []config.Step `json:"steps"`
+	// Compact is the token saver. Left out, the config file decides.
+	Compact *bool `json:"compact,omitempty"`
 }
 
 // Files are where the owner and the applied settings are kept: next to the database.
@@ -129,6 +131,9 @@ func Apply(c *config.Config, o Overrides) error {
 			i = len(c.Combos) - 1
 		}
 		c.Combos[i].Strategy, c.Combos[i].Steps = m.Strategy, m.Steps
+		if m.Compact != nil {
+			c.Combos[i].Compact = *m.Compact
+		}
 	}
 	return c.Validate()
 }

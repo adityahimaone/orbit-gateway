@@ -55,6 +55,7 @@ type Combo struct {
 	Name     string        `json:"name"`
 	Strategy string        `json:"strategy"`
 	Steps    []config.Step `json:"steps"`
+	Compact  bool          `json:"compact"`
 }
 
 type AgentKey struct {
@@ -90,7 +91,7 @@ func Build(ctx context.Context, s *server.Server, version string) (*Report, erro
 		r.Providers = append(r.Providers, Provider{p.Name, formats, len(p.Keys), p.Trains(), p.Disabled, models})
 	}
 	for _, m := range c.Combos {
-		r.Combos = append(r.Combos, Combo{m.Name, m.Strategy, m.Steps})
+		r.Combos = append(r.Combos, Combo{m.Name, m.Strategy, m.Steps, m.Compact})
 	}
 	for _, a := range c.AgentKeys {
 		spent, err := s.Ledger.Spent(ctx, a.Name)
