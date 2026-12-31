@@ -27,7 +27,7 @@ const (
 var Formats = []Format{Chat, Messages, Responses}
 
 // Strategies are the ways a combo orders its steps.
-var Strategies = []string{"fallback", "round_robin", "sticky", "cheapest", "fastest"}
+var Strategies = []string{"fallback", "round_robin", "sticky", "cheapest", "fastest", "smart", "fusion"}
 
 type Config struct {
 	Listen      string     `json:"listen"`
@@ -59,7 +59,11 @@ type Provider struct {
 	Models        []Model `json:"models,omitempty"`
 	// MayTrain says the provider may use prompts to train. Unset counts as true.
 	MayTrain *bool `json:"may_train,omitempty"`
-	Disabled bool  `json:"disabled,omitempty"`
+	// Balance asks the provider's own balance API: "deepseek" or "openrouter".
+	Balance string `json:"balance,omitempty"`
+	// BalanceURL replaces the address of that API. The key is sent there.
+	BalanceURL string `json:"balance_url,omitempty"`
+	Disabled   bool   `json:"disabled,omitempty"`
 }
 
 // Trains reports whether prompts sent to the provider may be used for training.
@@ -90,6 +94,9 @@ type Combo struct {
 	Steps []Step   `json:"steps"`
 	// Compact shortens long tool output before it is sent upstream. It changes what the model sees.
 	Compact bool `json:"compact,omitempty"`
+	// LightMaxChars is how long a request without tools or images may be for the "smart"
+	// strategy to send it to the cheapest step first. 0 means 4000.
+	LightMaxChars int `json:"light_max_chars,omitempty"`
 }
 
 type Step struct {
@@ -106,6 +113,9 @@ type AgentKey struct {
 	RequestsPerMinute int      `json:"requests_per_minute,omitempty"`
 	NoTraining        bool     `json:"require_no_training,omitempty"`
 	Disabled          bool     `json:"disabled,omitempty"`
+	// OverBudgetCombo serves a key that used its budget, instead of refusing it. Every model in
+	// it must cost nothing.
+	OverBudgetCombo string `json:"over_budget_combo,omitempty"`
 }
 
 // Orbit is where usage totals are sent. Empty URL turns the push off.
@@ -168,7 +178,7 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 		c.Orbit.AccessID = getenv(c.Orbit.AccessIDEnv)
 		c.Orbit.AccessS = getenv(c.Orbit.AccessSecretEnv)
 	}
-	return &c, c.validate()
+	return &c, c.Validate()
 }
 
 func def(s *string, v string) {
@@ -177,7 +187,7 @@ func def(s *string, v string) {
 	}
 }
 
-func (c *Config) validate() error {
+func (c *Config) Validate() error {
 	var errs []error
 	fail := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
 
@@ -204,6 +214,15 @@ func (c *Config) validate() error {
 		}
 		if p.Auth != "" && p.Auth != "bearer" && p.Auth != "x-api-key" {
 			fail("provider %q: auth is bearer or x-api-key", p.Name)
+		}
+		if p.Balance != "" {
+			if BalanceURLs[p.Balance] == "" {
+				fail("provider %q: balance is deepseek or openrouter", p.Name)
+			} else if p.BalanceURL != "" {
+				if err := safeURL(p.BalanceURL); err != nil {
+					fail("provider %q: %v", p.Name, err)
+				}
+			}
 		}
 		if len(p.Keys) == 0 {
 			fail("provider %q: needs at least one key", p.Name)
@@ -247,6 +266,9 @@ func (c *Config) validate() error {
 		if len(m.Steps) == 0 {
 			fail("combo %q: needs at least one step", m.Name)
 		}
+		if m.Strategy == "fusion" && len(m.Steps) < 3 {
+			fail("combo %q: fusion needs at least two models and, last, the one that judges them", m.Name)
+		}
 		for _, s := range m.Steps {
 			if providers[s.Provider] == nil || s.Model == "" {
 				fail("combo %q: step needs a known provider and a model (got %q)", m.Name, s.Provider)
@@ -281,6 +303,22 @@ func (c *Config) validate() error {
 						}
 					}
 				}
+			}
+		}
+	}
+
+	for _, a := range c.AgentKeys {
+		if a.OverBudgetCombo == "" {
+			continue
+		}
+		m := combos[a.OverBudgetCombo]
+		if m == nil {
+			fail("agent key %q: unknown combo %q", a.Name, a.OverBudgetCombo)
+			continue
+		}
+		for _, s := range m.Steps {
+			if p := providers[s.Provider]; p != nil && !p.free(s.Model) {
+				fail("agent key %q: over_budget_combo must only hold models priced at 0, not %s/%s", a.Name, s.Provider, s.Model)
 			}
 		}
 	}
@@ -335,4 +373,16 @@ func (p *Provider) Model(name string) *Model {
 func (p *Provider) priced(name string) bool {
 	m := p.Model(name)
 	return m != nil && m.PriceIn != nil && m.PriceOut != nil
+}
+
+// BalanceURLs are the documented balance endpoints.
+var BalanceURLs = map[string]string{
+	"deepseek":   "https://api.deepseek.com/user/balance",
+	"openrouter": "https://openrouter.ai/api/v1/key",
+}
+
+func (p *Provider) free(model string) bool {
+	m := p.Model(model)
+	return m != nil && m.PriceIn != nil && m.PriceOut != nil && *m.PriceIn == 0 && *m.PriceOut == 0 &&
+		(m.CacheRead == nil || *m.CacheRead == 0) && (m.CacheWrite == nil || *m.CacheWrite == 0)
 }

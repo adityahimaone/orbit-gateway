@@ -81,8 +81,12 @@ func (s *Server) proxy(client config.Format) func(http.ResponseWriter, *http.Req
 				return
 			}
 			if spent >= agent.DailyBudgetUSD {
-				writeError(w, client, 429, "rate_limit_error", "this gateway key has used its budget for today (UTC)")
-				return
+				if cheap := freeCombo(c, agent); cheap != nil {
+					combo = cheap
+				} else {
+					writeError(w, client, 429, "rate_limit_error", "this gateway key has used its budget for today (UTC)")
+					return
+				}
 			}
 		}
 		if combo.Compact {
@@ -90,7 +94,14 @@ func (s *Server) proxy(client config.Format) func(http.ResponseWriter, *http.Req
 		}
 		stream := gjson.GetBytes(body, "stream").Bool()
 		session := sessionID(r, agent.Name, body)
-		plan, skipped := s.State.Plan(c, combo, client, agent, session)
+		if combo.Strategy == "fusion" {
+			body = s.fuse(r, c, combo, client, agent, body, session)
+			// The last step judges. The others are its fallback order when it fails.
+			judge := *combo
+			judge.Strategy, judge.Steps = "fallback", combo.Steps[len(combo.Steps)-1:]
+			combo = &judge
+		}
+		plan, skipped := s.State.Plan(c, combo, client, agent, session, light(combo, body))
 
 		entry := ledger.Entry{At: start, AgentKey: agent.Name, Combo: combo.Name, Client: string(client)}
 		var last failure

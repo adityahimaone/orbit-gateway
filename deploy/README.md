@@ -47,6 +47,14 @@ To undo: delete the route. The admin port is never routed.
 
 ## 3. Usage in Orbit
 
+The page can also change combos, budgets, switches and agent keys. To allow that, run the command it shows
+in the folder of the database, then restart:
+
+```
+sudo sh -c 'cd /var/lib/orbit-gateway && orbit-gateway manage <code> -config /etc/orbit-gateway/gateway.json'
+sudo systemctl restart orbit-gateway
+```
+
 In the Orbit repository, run `node scripts/admin.mjs agent-token gateway gateway` in `worker/` (token shown once).
 Put it and the `/api/agent` Access service token in
 `/etc/orbit-gateway/env`, and add to `gateway.json`:

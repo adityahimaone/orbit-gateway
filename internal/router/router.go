@@ -79,7 +79,7 @@ type Skipped struct {
 }
 
 // Plan lists the candidates in the order they will be tried. session keeps "sticky" combos on one key.
-func (s *State) Plan(c *config.Config, combo *config.Combo, client config.Format, a *config.AgentKey, session string) (out []Candidate, skipped []Skipped) {
+func (s *State) Plan(c *config.Config, combo *config.Combo, client config.Format, a *config.AgentKey, session string, light ...bool) (out []Candidate, skipped []Skipped) {
 	var resting []Candidate
 	steps := slices.Clone(combo.Steps)
 	switch combo.Strategy {
@@ -89,6 +89,11 @@ func (s *State) Plan(c *config.Config, combo *config.Combo, client config.Format
 		steps = rotate(steps, hash(session))
 	case "cheapest":
 		sort.SliceStable(steps, func(i, j int) bool { return price(c, steps[i]) < price(c, steps[j]) })
+	case "smart":
+		// A small request without tools goes to the cheapest step, the rest follows the list.
+		if len(light) > 0 && light[0] {
+			sort.SliceStable(steps, func(i, j int) bool { return price(c, steps[i]) < price(c, steps[j]) })
+		}
 	case "fastest":
 		s.mu.Lock()
 		sort.SliceStable(steps, func(i, j int) bool {

@@ -33,8 +33,9 @@ type Server struct {
 	Log    *slog.Logger
 	client *http.Client
 
-	mu     sync.Mutex
-	window map[string]*minute
+	mu       sync.Mutex
+	window   map[string]*minute
+	watchers map[chan []byte]struct{}
 }
 
 type minute struct {
@@ -48,7 +49,7 @@ func New(c *config.Config, l *ledger.Ledger, log *slog.Logger) *Server {
 	t.MaxIdleConnsPerHost = 16
 	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	s := &Server{
-		State: router.NewState(), Ledger: l, Log: log, window: map[string]*minute{},
+		State: router.NewState(), Ledger: l, Log: log, window: map[string]*minute{}, watchers: map[chan []byte]struct{}{},
 		// A redirect would carry the provider key to another address, so none is followed.
 		client: &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
@@ -89,6 +90,8 @@ func (s *Server) Admin() http.Handler {
 		writeJSON(w, 200, map[string]any{"days": days, "cooling": s.State.Health()})
 	})
 	m.HandleFunc("GET /admin/explain", s.explain)
+	m.HandleFunc("GET /admin/log", s.tail)
+	m.HandleFunc("POST /admin/test", s.test)
 	return m
 }
 
@@ -229,6 +232,7 @@ func writeError(w http.ResponseWriter, f config.Format, status int, kind, msg st
 
 // record writes the ledger even when the client has already gone.
 func (s *Server) record(e ledger.Entry) {
+	s.publish(e)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := s.Ledger.Add(ctx, e); err != nil {
