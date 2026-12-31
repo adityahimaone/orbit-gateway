@@ -17,6 +17,13 @@ sudo systemctl daemon-reload && sudo systemctl enable --now orbit-gateway
 Edit `gateway.json`: model ids from your providers, their prices, and the hashes from `orbit-gateway key new`.
 The database lands in `/var/lib/orbit-gateway/gateway.db`.
 
+A daily copy of the usage ledger, one for each day of the week, next to the database:
+
+```
+sudo install -m 644 deploy/orbit-gateway-backup.service deploy/orbit-gateway-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now orbit-gateway-backup.timer
+```
+
 ## 2. Public address `https://<orbit host>/v1`
 
 Do the three in this order, so `/v1` is never open without Access.
@@ -46,6 +53,8 @@ curl -s https://<orbit host>/v1/models -H "CF-Access-Client-Id: $CF_ACCESS_CLIEN
 To undo: delete the route. The admin port is never routed.
 
 ## 3. Usage in Orbit
+
+Orbit receives names, counts and times: day totals, balances, and the last 100 requests without their content.
 
 The page can also change combos, budgets, switches and agent keys. To allow that, run the command it shows
 in the folder of the database, then restart:

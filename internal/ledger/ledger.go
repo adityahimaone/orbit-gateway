@@ -174,6 +174,42 @@ func (l *Ledger) Days(ctx context.Context, n int) ([]Day, error) {
 	return out, rows.Err()
 }
 
+// Recent is one finished request: names, counts and times, never what was said.
+type Recent struct {
+	At       int64   `json:"at"`
+	AgentKey string  `json:"agent_key"`
+	Combo    string  `json:"combo"`
+	Provider string  `json:"provider"`
+	KeyLabel string  `json:"key"`
+	Model    string  `json:"model"`
+	Status   int     `json:"status"`
+	In       int64   `json:"tokens_in"`
+	Out      int64   `json:"tokens_out"`
+	CostUSD  float64 `json:"cost_usd"`
+	Priced   bool    `json:"priced"`
+	TTFBms   int64   `json:"ttfb_ms"`
+	TotalMs  int64   `json:"total_ms"`
+	Attempts int     `json:"attempts"`
+}
+
+// Recent returns the last n requests, newest first.
+func (l *Ledger) Recent(ctx context.Context, n int) ([]Recent, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT ts,agent_key,combo,provider,key_label,model,status,tokens_in,tokens_out,cost_usd,priced,ttfb_ms,total_ms,attempts FROM requests ORDER BY id DESC LIMIT ?`, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Recent{}
+	for rows.Next() {
+		var r Recent
+		if err := rows.Scan(&r.At, &r.AgentKey, &r.Combo, &r.Provider, &r.KeyLabel, &r.Model, &r.Status, &r.In, &r.Out, &r.CostUSD, &r.Priced, &r.TTFBms, &r.TotalMs, &r.Attempts); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // Prune drops single requests older than keepDays. Daily totals stay.
 func (l *Ledger) Prune(ctx context.Context, keepDays int) error {
 	_, err := l.db.ExecContext(ctx, `DELETE FROM requests WHERE ts<?`, l.now().AddDate(0, 0, -keepDays).Unix())

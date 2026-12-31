@@ -28,6 +28,8 @@ type Report struct {
 	Days      any        `json:"days"`
 	Cooling   any        `json:"cooling"`
 	Balances  any        `json:"balances"`
+	// Recent holds the last requests: names, counts and times only.
+	Recent any `json:"recent"`
 	// GatewayID is set when the owner allowed changes from Orbit, with what they changed.
 	GatewayID string             `json:"gateway_id"`
 	Overrides *control.Overrides `json:"overrides,omitempty"`
@@ -39,6 +41,14 @@ type Provider struct {
 	Keys     int      `json:"keys"`
 	MayTrain bool     `json:"may_train"`
 	Disabled bool     `json:"disabled"`
+	Models   []Model  `json:"models"`
+}
+
+// Model is a model of a provider with the prices from the config, when it has them.
+type Model struct {
+	Name     string   `json:"name"`
+	PriceIn  *float64 `json:"price_in,omitempty"`
+	PriceOut *float64 `json:"price_out,omitempty"`
 }
 
 type Combo struct {
@@ -73,7 +83,11 @@ func Build(ctx context.Context, s *server.Server, version string) (*Report, erro
 				formats = append(formats, string(f))
 			}
 		}
-		r.Providers = append(r.Providers, Provider{p.Name, formats, len(p.Keys), p.Trains(), p.Disabled})
+		models := []Model{}
+		for _, m := range p.Models {
+			models = append(models, Model{m.Name, m.PriceIn, m.PriceOut})
+		}
+		r.Providers = append(r.Providers, Provider{p.Name, formats, len(p.Keys), p.Trains(), p.Disabled, models})
 	}
 	for _, m := range c.Combos {
 		r.Combos = append(r.Combos, Combo{m.Name, m.Strategy, m.Steps})
@@ -86,6 +100,9 @@ func Build(ctx context.Context, s *server.Server, version string) (*Report, erro
 		r.AgentKeys = append(r.AgentKeys, AgentKey{a.Name, a.DailyBudgetUSD, spent, a.Disabled, a.RequestsPerMinute})
 	}
 	r.Balances = balance.Fetch(ctx, c)
+	if r.Recent, err = s.Ledger.Recent(ctx, 100); err != nil {
+		return nil, err
+	}
 	files := control.At(c.Database)
 	if owner, err := control.ReadOwner(files.Owner); err == nil {
 		r.GatewayID = owner.ID
