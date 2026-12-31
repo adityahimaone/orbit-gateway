@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/adityahimaone/orbit-gateway/internal/config"
 	"github.com/adityahimaone/orbit-gateway/internal/connect"
+	"github.com/adityahimaone/orbit-gateway/internal/control"
 	"github.com/adityahimaone/orbit-gateway/internal/ledger"
 	"github.com/adityahimaone/orbit-gateway/internal/push"
 	"github.com/adityahimaone/orbit-gateway/internal/server"
@@ -39,7 +41,12 @@ const help = `orbit-gateway <command>
   stats    [-config ...]                   show the last 30 days
   connect  claude -url URL                 point Claude Code at the gateway (key in ORBIT_GATEWAY_KEY)
   connect  codex  -url URL -model NAME     print the Codex settings
+  connect  opencode -url URL -model NAME   print the OpenCode settings
   undo     claude                          put Claude Code back
+  test     [-config ...] -model NAME       try every provider of a model
+  tail     [-config ...]                   watch requests as they finish
+  backup   [-config ...] -out FILE         copy the usage database
+  manage   CODE | off                      let the Gateway page of Orbit change settings
   version
 `
 
@@ -57,7 +64,7 @@ func run(args []string, out io.Writer) error {
 	}
 	cmd, rest := args[0], args[1:]
 	target := ""
-	if (cmd == "key" || cmd == "connect" || cmd == "undo") && len(rest) > 0 {
+	if (cmd == "key" || cmd == "connect" || cmd == "undo" || cmd == "manage") && len(rest) > 0 {
 		target, rest = rest[0], rest[1:]
 	}
 	fl := flag.NewFlagSet(cmd, flag.ContinueOnError)
@@ -65,6 +72,7 @@ func run(args []string, out io.Writer) error {
 	model := fl.String("model", "", "model or combo name")
 	format := fl.String("format", "messages", "client format: chat, messages or responses")
 	base := fl.String("url", "", "gateway address")
+	to := fl.String("out", "", "backup file")
 	if err := fl.Parse(rest); err != nil {
 		return err
 	}
@@ -74,7 +82,7 @@ func run(args []string, out io.Writer) error {
 	case cmd == "serve":
 		return serve(*file)
 	case cmd == "check":
-		c, err := config.Load(*file, os.Getenv)
+		c, err := control.Load(*file, os.Getenv)
 		if err != nil {
 			return err
 		}
@@ -88,7 +96,7 @@ func run(args []string, out io.Writer) error {
 		sum := sha256.Sum256([]byte(key))
 		fmt.Fprintf(out, "key  (shown once, give it to the tool): %s\nhash (put it in the config):            %s\n", key, hex.EncodeToString(sum[:]))
 	case cmd == "explain" || cmd == "stats":
-		c, err := config.Load(*file, os.Getenv)
+		c, err := config.Load(*file, noSecrets)
 		if err != nil {
 			return err
 		}
@@ -103,6 +111,73 @@ func run(args []string, out io.Writer) error {
 		defer res.Body.Close()
 		_, err = io.Copy(out, res.Body)
 		return err
+	case cmd == "tail" || cmd == "test":
+		c, err := config.Load(*file, noSecrets)
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequest(http.MethodGet, "http://"+c.AdminListen+"/admin/log", nil)
+		if cmd == "test" {
+			req, err = http.NewRequest(http.MethodPost, "http://"+c.AdminListen+"/admin/test?"+url.Values{"model": {*model}}.Encode(), nil)
+		}
+		if err != nil {
+			return err
+		}
+		req.Header.Set("X-Orbit-Gateway", "1")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return fmt.Errorf("the gateway is not running on %s", c.AdminListen)
+		}
+		defer res.Body.Close()
+		_, err = io.Copy(out, res.Body)
+		return err
+	case cmd == "backup":
+		c, err := config.Load(*file, noSecrets)
+		if err != nil {
+			return err
+		}
+		if *to == "" {
+			return errors.New("needs -out")
+		}
+		l, err := ledger.Open(c.Database)
+		if err != nil {
+			return err
+		}
+		defer l.Close()
+		if err := l.Backup(context.Background(), *to); err != nil {
+			return err
+		}
+		return os.Chmod(*to, 0o600)
+	case cmd == "manage":
+		c, err := config.Load(*file, noSecrets)
+		if err != nil {
+			return err
+		}
+		files := control.At(c.Database)
+		// The service reads owner.json next to its database, so a wrong folder would do nothing.
+		if _, err := os.Stat(c.Database); err != nil {
+			return fmt.Errorf("no database at %s: run this in the folder the gateway runs in", c.Database)
+		}
+		if target == "off" {
+			if err := os.Remove(files.Owner); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			fmt.Fprintf(out, "Orbit can no longer change this gateway. What it changed stays until you delete %s and restart.\n", files.Overrides)
+			return nil
+		}
+		o, err := control.ParseCode(target)
+		if err != nil {
+			return err
+		}
+		b, _ := json.MarshalIndent(o, "", "  ")
+		if err := os.WriteFile(files.Owner, b, 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Orbit at %s may now change combos, budgets, switches and agent keys, signed by:\n", o.Origin)
+		for _, k := range o.Keys {
+			fmt.Fprintf(out, "  %s\n", k.Label)
+		}
+		fmt.Fprintln(out, "Restart the gateway to start listening. `orbit-gateway manage off` takes it back.")
 	case (cmd == "connect" || cmd == "undo") && target == "claude":
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -124,6 +199,11 @@ func run(args []string, out io.Writer) error {
 			return err
 		}
 		fmt.Fprintln(out, "Claude Code now uses the gateway. `orbit-gateway undo claude` puts it back.")
+	case cmd == "connect" && target == "opencode":
+		if *base == "" || *model == "" {
+			return errors.New("needs -url and -model")
+		}
+		fmt.Fprint(out, connect.OpenCode(*base, *model, os.Getenv("CF_ACCESS_CLIENT_ID") != ""))
 	case cmd == "connect" && target == "codex":
 		if *base == "" || *model == "" {
 			return errors.New("needs -url and -model")
@@ -136,9 +216,12 @@ func run(args []string, out io.Writer) error {
 	return nil
 }
 
+// noSecrets stands in for the environment where no key is used.
+func noSecrets(string) string { return "unused" }
+
 func serve(file string) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	c, err := config.Load(file, os.Getenv)
+	c, err := control.Load(file, os.Getenv)
 	if err != nil {
 		return err
 	}
@@ -186,6 +269,45 @@ func serve(file string) error {
 	}
 	go send()
 
+	// Changes from Orbit are asked for every minute, only after `manage` allowed them here.
+	poll := time.NewTicker(time.Minute)
+	defer poll.Stop()
+	var done *push.Result
+	apply := func() {
+		cur := s.Config()
+		owner, err := control.ReadOwner(control.At(cur.Database).Owner)
+		if err != nil || cur.Orbit.URL == "" {
+			return
+		}
+		change, err := push.Poll(ctx, cur.Orbit, owner.ID, done)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Warn("could not ask orbit for changes", "error", err.Error())
+			}
+			return
+		}
+		done = nil
+		if change == nil {
+			return
+		}
+		code, next := control.Accept(file, os.Getenv, *change, time.Now())
+		done = &push.Result{ID: change.ID, Error: code}
+		action := "change.applied"
+		if next != nil {
+			s.SetConfig(next)
+		} else {
+			action = "change.refused"
+		}
+		log.Info(action, "change", change.ID, "error", code)
+		if err := l.Audit(ctx, "orbit", action, fmt.Sprintf("%d %s %x", change.ID, code, sha256.Sum256([]byte(change.Text)))); err != nil {
+			log.Error("audit write failed", "error", err.Error())
+		}
+		if _, err := push.Poll(ctx, s.Config().Orbit, owner.ID, done); err == nil {
+			done = nil
+		}
+		send()
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -195,8 +317,10 @@ func serve(file string) error {
 			return public.Shutdown(shut)
 		case err := <-failed:
 			return err
+		case <-poll.C:
+			apply()
 		case <-hup:
-			next, err := config.Load(file, os.Getenv)
+			next, err := control.Load(file, os.Getenv)
 			if err != nil {
 				log.Error("reload refused, keeping the old config", "error", err.Error())
 				continue

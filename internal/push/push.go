@@ -12,7 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/adityahimaone/orbit-gateway/internal/balance"
 	"github.com/adityahimaone/orbit-gateway/internal/config"
+	"github.com/adityahimaone/orbit-gateway/internal/control"
 	"github.com/adityahimaone/orbit-gateway/internal/server"
 )
 
@@ -25,6 +27,10 @@ type Report struct {
 	AgentKeys []AgentKey `json:"agent_keys"`
 	Days      any        `json:"days"`
 	Cooling   any        `json:"cooling"`
+	Balances  any        `json:"balances"`
+	// GatewayID is set when the owner allowed changes from Orbit, with what they changed.
+	GatewayID string             `json:"gateway_id"`
+	Overrides *control.Overrides `json:"overrides,omitempty"`
 }
 
 type Provider struct {
@@ -46,6 +52,7 @@ type AgentKey struct {
 	DailyBudgetUSD float64 `json:"daily_budget_usd"`
 	SpentTodayUSD  float64 `json:"spent_today_usd"`
 	Disabled       bool    `json:"disabled"`
+	RPM            int     `json:"requests_per_minute"`
 }
 
 // Build collects a report from the running server.
@@ -76,7 +83,15 @@ func Build(ctx context.Context, s *server.Server, version string) (*Report, erro
 		if err != nil {
 			return nil, err
 		}
-		r.AgentKeys = append(r.AgentKeys, AgentKey{a.Name, a.DailyBudgetUSD, spent, a.Disabled})
+		r.AgentKeys = append(r.AgentKeys, AgentKey{a.Name, a.DailyBudgetUSD, spent, a.Disabled, a.RequestsPerMinute})
+	}
+	r.Balances = balance.Fetch(ctx, c)
+	files := control.At(c.Database)
+	if owner, err := control.ReadOwner(files.Owner); err == nil {
+		r.GatewayID = owner.ID
+	}
+	if o, err := files.Read(); err == nil && o.At > 0 {
+		r.Overrides = &o
 	}
 	return r, nil
 }
@@ -85,11 +100,30 @@ var client = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.R
 
 // Send posts one report.
 func Send(ctx context.Context, o config.Orbit, r *Report) error {
-	b, err := json.Marshal(r)
+	return post(ctx, o, "/api/agent/gateway", r, nil)
+}
+
+// Result says what became of a change.
+type Result struct {
+	ID    int64  `json:"id"`
+	Error string `json:"error"`
+}
+
+// Poll hands over the result of the last change, if any, and returns the next one.
+func Poll(ctx context.Context, o config.Orbit, gateway string, done *Result) (*control.Change, error) {
+	var out struct {
+		Change *control.Change `json:"change"`
+	}
+	err := post(ctx, o, "/api/agent/gateway/change", map[string]any{"gateway_id": gateway, "result": done}, &out)
+	return out.Change, err
+}
+
+func post(ctx context.Context, o config.Orbit, path string, in, out any) error {
+	b, err := json.Marshal(in)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(o.URL, "/")+"/api/agent/gateway", bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(o.URL, "/")+path, bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
@@ -104,9 +138,13 @@ func Send(ctx context.Context, o config.Orbit, r *Report) error {
 		return fmt.Errorf("orbit unreachable")
 	}
 	defer res.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<16))
+	answer := io.LimitReader(res.Body, 1<<18)
+	defer func() { _, _ = io.Copy(io.Discard, answer) }()
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("orbit: status %d", res.StatusCode)
+	}
+	if out != nil && json.NewDecoder(answer).Decode(out) != nil {
+		return fmt.Errorf("orbit: unreadable answer")
 	}
 	return nil
 }

@@ -109,3 +109,19 @@ wire_api = "responses"
 	}
 	return s
 }
+
+// OpenCode returns the provider block for opencode.json. The key stays in the environment.
+func OpenCode(base, model string, access bool) string {
+	options := map[string]any{"baseURL": strings.TrimRight(base, "/") + "/v1", "apiKey": "{env:ORBIT_GATEWAY_KEY}"}
+	if access {
+		options["headers"] = map[string]string{"CF-Access-Client-Id": "{env:CF_ACCESS_CLIENT_ID}", "CF-Access-Client-Secret": "{env:CF_ACCESS_CLIENT_SECRET}"}
+	}
+	b, _ := json.MarshalIndent(map[string]any{
+		"$schema": "https://opencode.ai/config.json",
+		"provider": map[string]any{"orbit": map[string]any{
+			"npm": "@ai-sdk/openai-compatible", "name": "Orbit Gateway", "options": options,
+			"models": map[string]any{model: map[string]any{}},
+		}},
+	}, "", "  ")
+	return string(b) + "\n"
+}

@@ -1,6 +1,6 @@
 # Orbit Gateway: plan
 
-Status: usulan, 31 Desember 2026. Belum ada kode. Nama "Orbit Gateway" sementara.
+Status: fase P0 sampai P4 sudah ditulis (31 Desember 2026). Belum dipakai dengan provider asli, jadi kriteria lulus di bagian 6 belum ada yang diukur selain RAM idle. Yang sengaja tidak dibuat: gambar/audio/video, routing lewat Jev (aturan `smart` dulu, sesuai bagian 4), dan edit URL atau API key provider dari web.
 
 ## 1. Tujuan
 

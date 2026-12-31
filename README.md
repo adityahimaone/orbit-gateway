@@ -5,7 +5,9 @@ A small AI model gateway: one address for every coding tool, API keys only, part
 - `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, `/v1/messages/count_tokens`, `/v1/embeddings`, `/v1/models`
 - Same format in and out is passed through. Different formats are translated by the translators of
   [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) (MIT), pinned in `go.mod`.
-- Combos with `fallback`, `round_robin`, `sticky`, `cheapest` and `fastest`; several keys per provider with weights
+- Combos with `fallback`, `round_robin`, `sticky`, `cheapest`, `fastest`, `smart` and `fusion`; several keys per provider with weights
+- Balances from the DeepSeek and OpenRouter APIs, and a free combo to fall to when a budget is used up
+- Combos, budgets, switches and agent keys can be changed from the Gateway page of Orbit, signed with your passkey
 - Fails over only before the first byte of an answer. A stream that breaks later is reported, never stitched.
 - Per tool keys with allowed combos, daily budget, requests per minute, kill switch and "no training" providers only
 - Usage and cost ledger in SQLite. Prompts and answers are never stored or logged.
@@ -19,6 +21,9 @@ cp gateway.example.json gateway.json        # put real model ids and prices in
 DEEPSEEK_API_KEY=... ./orbit-gateway serve
 ./orbit-gateway explain -model coding       # where would this go?
 ./orbit-gateway stats
+./orbit-gateway test -model coding          # try every provider of a model
+./orbit-gateway tail                        # watch requests, without their content
+./orbit-gateway backup -out usage.db
 ```
 
 Point a tool at it:
@@ -26,6 +31,7 @@ Point a tool at it:
 ```
 ORBIT_GATEWAY_KEY=ogw_... ./orbit-gateway connect claude -url http://127.0.0.1:8787   # undo: undo claude
 ./orbit-gateway connect codex -url http://127.0.0.1:8787 -model coding                  # prints the settings
+./orbit-gateway connect opencode -url http://127.0.0.1:8787 -model coding               # prints the settings
 ```
 
 ## Config
@@ -40,9 +46,29 @@ ORBIT_GATEWAY_KEY=ogw_... ./orbit-gateway connect claude -url http://127.0.0.1:8
 | `combos[].match` | client model names the combo answers, such as `claude-*` |
 | `combos[].compact` | shorten long tool output. It changes what the model reads, so it is off by default. |
 | `agent_keys[]` | `combos`, `daily_budget_usd`, `requests_per_minute`, `require_no_training`, `disabled` |
+| `providers[].balance`, `balance_url` | `deepseek` or `openrouter` asks that provider what is left. The key is sent to that address. |
+| `combos[].strategy` | see below; `light_max_chars` is the size limit of `smart` (4000) |
+| `agent_keys[].over_budget_combo` | where a key goes after its budget. Every model in it must be priced at 0. |
 | `orbit` | `url`, `token_env`, `access_client_id_env`, `access_client_secret_env`, `interval_seconds` |
 
 `kill -HUP` (or `systemctl reload`) reloads the config. A broken config is refused and the old one stays.
+
+## Strategies
+
+- `fallback` in the listed order, `round_robin` takes turns, `sticky` keeps a conversation on one step,
+  `cheapest` and `fastest` sort by your prices and by measured time to first byte.
+- `smart` sends a short request without tools, images or files to the cheapest step, everything else in order.
+- `fusion` asks every step but the last, then the last one writes the reply from their answers. It costs as many
+  calls, adds their waiting time, and is skipped for requests with tools.
+
+## Changes from Orbit
+
+Off until you run `orbit-gateway manage CODE` (the code is on the Gateway page) in the folder of the database.
+Orbit can change combos, budgets, limits, on/off switches, and make or revoke agent keys. It can not change
+addresses or provider keys: it has no field for them. Each change is signed by your passkey over its exact
+text and checked here, and every result goes in the `audit` table. What was changed is kept in `control.json`
+next to the database; delete that file and restart to go back to the config file. `manage off` takes the
+right away again.
 
 ## Limits
 

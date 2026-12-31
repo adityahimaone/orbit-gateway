@@ -56,7 +56,8 @@ CREATE TABLE IF NOT EXISTS daily (
   requests INTEGER NOT NULL, errors INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL,
   cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cost_usd REAL NOT NULL, unpriced INTEGER NOT NULL,
   PRIMARY KEY (day, agent_key, provider, model)
-);`
+);
+CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);`
 
 // Open creates or opens the database. Days are counted in UTC.
 func Open(path string) (*Ledger, error) {
@@ -176,5 +177,17 @@ func (l *Ledger) Days(ctx context.Context, n int) ([]Day, error) {
 // Prune drops single requests older than keepDays. Daily totals stay.
 func (l *Ledger) Prune(ctx context.Context, keepDays int) error {
 	_, err := l.db.ExecContext(ctx, `DELETE FROM requests WHERE ts<?`, l.now().AddDate(0, 0, -keepDays).Unix())
+	return err
+}
+
+// Backup writes a consistent copy of the database. It holds no prompts and no keys.
+func (l *Ledger) Backup(ctx context.Context, to string) error {
+	_, err := l.db.ExecContext(ctx, `VACUUM INTO ?`, to)
+	return err
+}
+
+// Audit records a change from outside the machine.
+func (l *Ledger) Audit(ctx context.Context, actor, action, detail string) error {
+	_, err := l.db.ExecContext(ctx, `INSERT INTO audit (ts, actor, action, detail) VALUES (?,?,?,?)`, l.now().Unix(), actor, action, detail)
 	return err
 }
