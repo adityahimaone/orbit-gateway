@@ -2,6 +2,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -47,6 +48,8 @@ type minute struct {
 func New(c *config.Config, l *ledger.Ledger, log *slog.Logger) *Server {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.MaxIdleConnsPerHost = 16
+	// A tool is often quiet for minutes between requests. A kept connection saves a new TLS handshake.
+	t.IdleConnTimeout = 5 * time.Minute
 	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	s := &Server{
 		State: router.NewState(), Ledger: l, Log: log, window: map[string]*minute{}, watchers: map[chan []byte]struct{}{},
@@ -193,12 +196,20 @@ func (s *Server) models(w http.ResponseWriter, _ *http.Request, a *config.AgentK
 }
 
 func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	b, err := readAll(http.MaxBytesReader(w, r.Body, maxBody), r.ContentLength)
 	if err != nil || !gjson.ValidBytes(b) {
 		writeError(w, formatOf(r.URL.Path), 400, "invalid_request_error", "the body must be JSON of at most 32 MB")
 		return nil, false
 	}
 	return b, true
+}
+
+// readAll reads into one buffer of the announced size, so a long prompt is not copied again
+// and again as the buffer grows. The size is only a hint, and a large one is not trusted up front.
+func readAll(r io.Reader, size int64) ([]byte, error) {
+	buf := bytes.NewBuffer(make([]byte, 0, min(max(size, 0), 4<<20)+bytes.MinRead))
+	_, err := buf.ReadFrom(r)
+	return buf.Bytes(), err
 }
 
 func formatOf(path string) config.Format {

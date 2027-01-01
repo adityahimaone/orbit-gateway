@@ -34,6 +34,9 @@ type Entry struct {
 
 // Ledger is the SQLite store.
 type Ledger struct {
+	write                sync.Mutex
+	addRequest, addDaily *sql.Stmt
+
 	db *sql.DB
 	mu sync.Mutex
 	// spent caches today's cost per agent key, so budgets need no query per request.
@@ -59,6 +62,15 @@ CREATE TABLE IF NOT EXISTS daily (
 );
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);`
 
+const (
+	insertRequest = `INSERT INTO requests (ts,agent_key,combo,provider,key_label,model,client,upstream,tokens_in,tokens_out,cache_read,cache_write,cost_usd,priced,status,ttfb_ms,total_ms,attempts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+	insertDaily   = `INSERT INTO daily VALUES (?,?,?,?,1,?,?,?,?,?,?,?)
+		ON CONFLICT(day,agent_key,provider,model) DO UPDATE SET requests=requests+1, errors=errors+excluded.errors,
+		tokens_in=tokens_in+excluded.tokens_in, tokens_out=tokens_out+excluded.tokens_out,
+		cache_read=cache_read+excluded.cache_read, cache_write=cache_write+excluded.cache_write,
+		cost_usd=cost_usd+excluded.cost_usd, unpriced=unpriced+excluded.unpriced`
+)
+
 // Open creates or opens the database. Days are counted in UTC.
 func Open(path string) (*Ledger, error) {
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)")
@@ -70,7 +82,16 @@ func Open(path string) (*Ledger, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Ledger{db: db, spent: map[string]float64{}, now: time.Now}, nil
+	l := &Ledger{db: db, spent: map[string]float64{}, now: time.Now}
+	// Every request writes these two, so SQLite parses them once.
+	if l.addRequest, err = db.Prepare(insertRequest); err == nil {
+		l.addDaily, err = db.Prepare(insertDaily)
+	}
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return l, nil
 }
 
 // Close closes the database.
@@ -83,12 +104,15 @@ func (l *Ledger) Add(ctx context.Context, e Entry) error {
 	if e.At.IsZero() {
 		e.At = l.now()
 	}
+	// SQLite takes one writer at a time. Waiting here is quicker than its retry with sleeps.
+	l.write.Lock()
+	defer l.write.Unlock()
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO requests (ts,agent_key,combo,provider,key_label,model,client,upstream,tokens_in,tokens_out,cache_read,cache_write,cost_usd,priced,status,ttfb_ms,total_ms,attempts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	if _, err := tx.StmtContext(ctx, l.addRequest).ExecContext(ctx,
 		e.At.Unix(), e.AgentKey, e.Combo, e.Provider, e.KeyLabel, e.Model, e.Client, e.Upstream, e.In, e.Out, e.CacheRead, e.CacheWrite, e.CostUSD, e.Priced, e.Status, e.TTFBms, e.TotalMs, e.Attempts); err != nil {
 		return err
 	}
@@ -99,11 +123,7 @@ func (l *Ledger) Add(ctx context.Context, e Entry) error {
 	if !e.Priced && e.In+e.Out > 0 {
 		unpriced = 1
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO daily VALUES (?,?,?,?,1,?,?,?,?,?,?,?)
-		ON CONFLICT(day,agent_key,provider,model) DO UPDATE SET requests=requests+1, errors=errors+excluded.errors,
-		tokens_in=tokens_in+excluded.tokens_in, tokens_out=tokens_out+excluded.tokens_out,
-		cache_read=cache_read+excluded.cache_read, cache_write=cache_write+excluded.cache_write,
-		cost_usd=cost_usd+excluded.cost_usd, unpriced=unpriced+excluded.unpriced`,
+	if _, err := tx.StmtContext(ctx, l.addDaily).ExecContext(ctx,
 		day(e.At), e.AgentKey, e.Provider, e.Model, failed, e.In, e.Out, e.CacheRead, e.CacheWrite, e.CostUSD, unpriced); err != nil {
 		return err
 	}
