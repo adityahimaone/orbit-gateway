@@ -74,6 +74,11 @@ type AgentKey struct {
 
 // Build collects a report from the running server.
 func Build(ctx context.Context, s *server.Server, version string) (*Report, error) {
+	return BuildWith(ctx, s, version, balance.Fetch(ctx, s.Config()))
+}
+
+// BuildWith is Build with balances the caller already has, so that no provider is asked again.
+func BuildWith(ctx context.Context, s *server.Server, version string, balances any) (*Report, error) {
 	c := s.Config()
 	// Two days, so the last requests before midnight are not left behind.
 	days, err := s.Ledger.Days(ctx, 2)
@@ -111,7 +116,7 @@ func Build(ctx context.Context, s *server.Server, version string) (*Report, erro
 		}
 		r.AgentKeys = append(r.AgentKeys, AgentKey{a.Name, a.DailyBudgetUSD, spent, a.Disabled, a.RequestsPerMinute})
 	}
-	r.Balances = balance.Fetch(ctx, c)
+	r.Balances = balances
 	if r.Recent, err = s.Ledger.Recent(ctx, 100); err != nil {
 		return nil, err
 	}
