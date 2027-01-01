@@ -232,12 +232,42 @@ func (s *Server) upstreamRequest(ctx context.Context, r *http.Request, cand rout
 	return req, nil
 }
 
+// patch puts the provider's model name into a request, and asks a chat stream to report its
+// usage. It copies the body once, and leaves the original for the next provider.
+func patch(body []byte, model string, askUsage bool) []byte {
+	old := gjson.GetBytes(body, "model")
+	addUsage := askUsage && !gjson.GetBytes(body, "stream_options").Exists()
+	end := bytes.LastIndexByte(body, '}')
+	if old.Index <= 0 || end < old.Index+len(old.Raw) {
+		sent, _ := sjson.SetBytes(body, "model", model)
+		if askUsage {
+			sent, _ = sjson.SetBytes(sent, "stream_options.include_usage", true)
+		}
+		return sent
+	}
+	name, _ := json.Marshal(model)
+	const usage = `,"stream_options":{"include_usage":true}`
+	sent := make([]byte, 0, len(body)+len(name)+len(usage))
+	sent = append(append(sent, body[:old.Index]...), name...)
+	sent = append(sent, body[old.Index+len(old.Raw):end]...)
+	if addUsage {
+		sent = append(sent, usage...)
+	}
+	sent = append(sent, body[end:]...)
+	if askUsage && !addUsage {
+		sent, _ = sjson.SetBytes(sent, "stream_options.include_usage", true)
+	}
+	return sent
+}
+
 // try calls one provider and only succeeds once the answer has visibly started well. Nothing
 // is written to the client before that, so the next candidate can still take over.
 func (s *Server) try(r *http.Request, c *config.Config, cand router.Candidate, client config.Format, body []byte, stream bool, session string) (*attempt, *failure) {
 	var sent []byte
+	usageAsked := false
 	if cand.Upstream == client {
-		sent, _ = sjson.SetBytes(body, "model", cand.Model)
+		sent = patch(body, cand.Model, stream && cand.Upstream == config.Chat)
+		usageAsked = true
 	} else {
 		sent = translate.Request(client, cand.Upstream, cand.Model, body, stream)
 		sent, _ = sjson.SetBytes(sent, "model", cand.Model)
@@ -245,7 +275,7 @@ func (s *Server) try(r *http.Request, c *config.Config, cand router.Candidate, c
 			sent, _ = sjson.SetBytes(sent, "max_tokens", 4096)
 		}
 	}
-	if stream && cand.Upstream == config.Chat {
+	if !usageAsked && stream && cand.Upstream == config.Chat {
 		sent, _ = sjson.SetBytes(sent, "stream_options.include_usage", true)
 	}
 
@@ -278,7 +308,7 @@ func (s *Server) try(r *http.Request, c *config.Config, cand router.Candidate, c
 	}
 
 	if !stream {
-		b, err := io.ReadAll(io.LimitReader(res.Body, maxBody))
+		b, err := readAll(io.LimitReader(res.Body, maxBody), res.ContentLength)
 		if err != nil || !gjson.ValidBytes(b) || errorPayload(b) {
 			a.close()
 			return nil, &failure{status: 502}
@@ -287,7 +317,7 @@ func (s *Server) try(r *http.Request, c *config.Config, cand router.Candidate, c
 		return a, nil
 	}
 
-	a.lines = bufio.NewReaderSize(res.Body, 64<<10)
+	a.lines = bufio.NewReaderSize(res.Body, 16<<10)
 	for {
 		line, err := a.lines.ReadBytes('\n')
 		if len(line) > 0 {
