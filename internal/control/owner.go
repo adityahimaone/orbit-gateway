@@ -13,6 +13,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,8 @@ type Owner struct {
 	ID     string    `json:"id"`
 	Origin string    `json:"origin"`
 	Keys   []Passkey `json:"keys"`
+	// Skipped names the passkeys in a code that can not sign for this gateway.
+	Skipped []string `json:"-"`
 }
 
 // Passkey is the public half of a passkey, as a JSON Web Key.
@@ -61,6 +64,16 @@ func ParseCode(code string) (Owner, error) {
 		return o, errors.New("this is not a code from Orbit, copy it again")
 	}
 	o.ID = rand.Text()
+	// A passkey of a kind that is not known here is left out, not a reason to refuse the others.
+	read := o.Keys[:0]
+	for _, k := range o.Keys {
+		if _, err := k.public(); err != nil || k.ID == "" {
+			o.Skipped = append(o.Skipped, k.Label)
+			continue
+		}
+		read = append(read, k)
+	}
+	o.Keys = read
 	return o, o.check()
 }
 
@@ -105,11 +118,14 @@ func (k Passkey) public() (crypto.PublicKey, error) {
 	part := func(s string) []byte { b, _ := b64.DecodeString(s); return b }
 	switch k.Kty {
 	case "EC":
+		// Orbit names no curve, so the size says which: P-256, or P-384 as Windows Hello may make.
 		x, y := part(k.X), part(k.Y)
-		if len(x) != 32 || len(y) != 32 {
+		curves := map[int]elliptic.Curve{32: elliptic.P256(), 48: elliptic.P384()}
+		curve := curves[len(x)]
+		if curve == nil || len(y) != len(x) {
 			return nil, bad
 		}
-		return ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, x...), y...))
+		return ecdsa.ParseUncompressedPublicKey(curve, append(append([]byte{4}, x...), y...))
 	case "OKP":
 		if x := part(k.X); len(x) == ed25519.PublicKeySize {
 			return ed25519.PublicKey(x), nil
@@ -170,7 +186,13 @@ func (o Owner) verify(challenge []byte, a Assertion) error {
 	good := false
 	switch k := key.(type) {
 	case *ecdsa.PublicKey:
-		good = ecdsa.VerifyASN1(k, digest[:], sig)
+		// ES384 signs a SHA-384 digest.
+		if k.Curve == elliptic.P384() {
+			long := sha512.Sum384(signed)
+			good = ecdsa.VerifyASN1(k, long[:], sig)
+		} else {
+			good = ecdsa.VerifyASN1(k, digest[:], sig)
+		}
 	case ed25519.PublicKey:
 		good = ed25519.Verify(k, signed, sig)
 	case *rsa.PublicKey:

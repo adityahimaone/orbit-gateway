@@ -177,6 +177,9 @@ func run(args []string, out io.Writer) error {
 		for _, k := range o.Keys {
 			fmt.Fprintf(out, "  %s\n", k.Label)
 		}
+		for _, label := range o.Skipped {
+			fmt.Fprintf(out, "Left out, a kind of passkey this gateway does not know: %s\n", label)
+		}
 		if _, print := files.PublicKey(); print != "" {
 			fmt.Fprintf(out, "Gateway key fingerprint, as the Providers page shows it: %s\n", print)
 		}
