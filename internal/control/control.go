@@ -1,10 +1,13 @@
 package control
 
 import (
+	"crypto/ecdh"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,9 +19,9 @@ import (
 
 func hexOf(b []byte) string { return hex.EncodeToString(b) }
 
-// Overrides is all that Orbit may change. Addresses, provider keys and the settings of the agent
-// keys in the config file that decide who may use a provider that trains stay in that file, which
-// only this machine can write.
+// Overrides is all that Orbit may change. The addresses and keys of the providers in the config
+// file, and the settings of its agent keys that decide who may use a provider that trains, stay in
+// that file, which only this machine can write. Orbit may add providers and keys of its own.
 type Overrides struct {
 	// At is when it was signed. An older one is never applied again.
 	At        int64               `json:"at"`
@@ -36,8 +39,25 @@ type Key struct {
 	NoTraining bool     `json:"require_no_training,omitempty"`
 }
 
+// Provider switches a provider of the config file, or adds keys to it. With endpoints it is a
+// provider made on the Gateway page, which may not share a name with one in the file.
 type Provider struct {
-	Disabled bool `json:"disabled"`
+	Disabled bool     `json:"disabled"`
+	Keys     []Sealed `json:"keys,omitempty"`
+
+	Endpoints     map[config.Format]string `json:"endpoints,omitempty"`
+	Auth          string                   `json:"auth,omitempty"`
+	SessionHeader string                   `json:"session_header,omitempty"`
+	Models        []config.Model           `json:"models,omitempty"`
+	MayTrain      *bool                    `json:"may_train,omitempty"`
+	Balance       string                   `json:"balance,omitempty"`
+}
+
+// Sealed is a provider key encrypted for this machine.
+type Sealed struct {
+	Label  string `json:"label"`
+	Sealed string `json:"sealed"`
+	Weight int    `json:"weight,omitempty"`
 }
 
 type Agent struct {
@@ -53,13 +73,14 @@ type Combo struct {
 	Compact *bool `json:"compact,omitempty"`
 }
 
-// Files are where the owner and the applied settings are kept: next to the database.
-type Files struct{ Owner, Overrides string }
+// Files are where the owner, the applied settings and the private key for sealed provider keys
+// are kept: next to the database.
+type Files struct{ Owner, Overrides, Seal string }
 
 // At returns the files for a database path.
 func At(database string) Files {
 	dir := filepath.Dir(database)
-	return Files{filepath.Join(dir, "owner.json"), filepath.Join(dir, "control.json")}
+	return Files{filepath.Join(dir, "owner.json"), filepath.Join(dir, "control.json"), filepath.Join(dir, "seal.key")}
 }
 
 // Read returns the applied settings, empty when nothing was ever changed.
@@ -91,10 +112,8 @@ func Load(file string, getenv func(string) string) (*config.Config, error) {
 
 // Apply changes the config and checks it again. Names the file no longer has are ignored.
 func Apply(c *config.Config, o Overrides) error {
-	for i := range c.Providers {
-		if p, ok := o.Providers[c.Providers[i].Name]; ok {
-			c.Providers[i].Disabled = p.Disabled
-		}
+	if err := applyProviders(c, o); err != nil {
+		return err
 	}
 	made := make([]string, 0, len(o.Keys))
 	for n := range o.Keys {
@@ -136,6 +155,57 @@ func Apply(c *config.Config, o Overrides) error {
 		}
 	}
 	return c.Validate()
+}
+
+func applyProviders(c *config.Config, o Overrides) error {
+	var private *ecdh.PrivateKey
+	keys := func(p *config.Provider, sealed []Sealed) error {
+		for _, k := range sealed {
+			if private == nil {
+				var err error
+				if private, err = At(c.Database).private(); err != nil {
+					return fmt.Errorf("sealed keys: %w", err)
+				}
+			}
+			secret, err := open(private, k.Sealed, sealContext(p.Name, p.Endpoints))
+			if err != nil {
+				return fmt.Errorf("provider %q key %q %w", p.Name, k.Label, err)
+			}
+			p.Keys = append(p.Keys, config.Key{Label: k.Label, Weight: max(k.Weight, 1), Secret: secret, Web: true})
+		}
+		return nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(o.Providers)) {
+		p := o.Providers[name]
+		i := slices.IndexFunc(c.Providers, func(x config.Provider) bool { return x.Name == name })
+		if len(p.Endpoints) == 0 {
+			// A switch or extra keys for a provider of the file. One the file lost is ignored.
+			if i < 0 {
+				continue
+			}
+			c.Providers[i].Disabled = p.Disabled
+			if err := keys(&c.Providers[i], p.Keys); err != nil {
+				return err
+			}
+			continue
+		}
+		// Replacing a provider of the file would send its keys to another address.
+		if i >= 0 {
+			return fmt.Errorf("provider %q is in the config file", name)
+		}
+		for _, raw := range p.Endpoints {
+			if !strings.HasPrefix(raw, "https://") {
+				return fmt.Errorf("provider %q: the address must use https", name)
+			}
+		}
+		added := config.Provider{Name: name, Web: true, Disabled: p.Disabled, Endpoints: p.Endpoints, Auth: p.Auth,
+			SessionHeader: p.SessionHeader, Models: p.Models, MayTrain: p.MayTrain, Balance: p.Balance}
+		if err := keys(&added, p.Keys); err != nil {
+			return err
+		}
+		c.Providers = append(c.Providers, added)
+	}
+	return nil
 }
 
 // Change is what Orbit passes on.

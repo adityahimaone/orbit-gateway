@@ -31,17 +31,23 @@ type Report struct {
 	// Recent holds the last requests: names, counts and times only.
 	Recent any `json:"recent"`
 	// GatewayID is set when the owner allowed changes from Orbit, with what they changed.
-	GatewayID string             `json:"gateway_id"`
+	GatewayID string `json:"gateway_id"`
+	// SealKey is the public key that the Gateway page encrypts new provider keys to.
+	SealKey   string             `json:"seal_key,omitempty"`
 	Overrides *control.Overrides `json:"overrides,omitempty"`
 }
 
 type Provider struct {
-	Name     string   `json:"name"`
-	Formats  []string `json:"formats"`
-	Keys     int      `json:"keys"`
-	MayTrain bool     `json:"may_train"`
-	Disabled bool     `json:"disabled"`
-	Models   []Model  `json:"models"`
+	Name    string   `json:"name"`
+	Formats []string `json:"formats"`
+	Keys    int      `json:"keys"`
+	// Endpoints and KeyLabels let the Gateway page add keys. Web marks a provider made there.
+	Endpoints map[config.Format]string `json:"endpoints"`
+	KeyLabels []string                 `json:"key_labels"`
+	Web       bool                     `json:"web,omitempty"`
+	MayTrain  bool                     `json:"may_train"`
+	Disabled  bool                     `json:"disabled"`
+	Models    []Model                  `json:"models"`
 }
 
 // Model is a model of a provider with the prices from the config, when it has them.
@@ -88,7 +94,12 @@ func Build(ctx context.Context, s *server.Server, version string) (*Report, erro
 		for _, m := range p.Models {
 			models = append(models, Model{m.Name, m.PriceIn, m.PriceOut})
 		}
-		r.Providers = append(r.Providers, Provider{p.Name, formats, len(p.Keys), p.Trains(), p.Disabled, models})
+		labels := []string{}
+		for _, k := range p.Keys {
+			labels = append(labels, k.Label)
+		}
+		r.Providers = append(r.Providers, Provider{Name: p.Name, Formats: formats, Keys: len(p.Keys), Endpoints: p.Endpoints,
+			KeyLabels: labels, Web: p.Web, MayTrain: p.Trains(), Disabled: p.Disabled, Models: models})
 	}
 	for _, m := range c.Combos {
 		r.Combos = append(r.Combos, Combo{m.Name, m.Strategy, m.Steps, m.Compact})
@@ -107,6 +118,7 @@ func Build(ctx context.Context, s *server.Server, version string) (*Report, erro
 	files := control.At(c.Database)
 	if owner, err := control.ReadOwner(files.Owner); err == nil {
 		r.GatewayID = owner.ID
+		r.SealKey, _ = files.PublicKey()
 	}
 	if o, err := files.Read(); err == nil && o.At > 0 {
 		r.Overrides = &o

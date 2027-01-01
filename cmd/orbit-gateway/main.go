@@ -173,9 +173,12 @@ func run(args []string, out io.Writer) error {
 		if err := os.WriteFile(files.Owner, b, 0o644); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Orbit at %s may now change combos, budgets, switches and agent keys, signed by:\n", o.Origin)
+		fmt.Fprintf(out, "Orbit at %s may now change providers, provider keys, combos, budgets, switches and agent keys, signed by:\n", o.Origin)
 		for _, k := range o.Keys {
 			fmt.Fprintf(out, "  %s\n", k.Label)
+		}
+		if _, print := files.PublicKey(); print != "" {
+			fmt.Fprintf(out, "Gateway key fingerprint, as the Providers page shows it: %s\n", print)
 		}
 		fmt.Fprintln(out, "Restart the gateway to start listening. `orbit-gateway manage off` takes it back.")
 	case (cmd == "connect" || cmd == "undo") && target == "claude":
@@ -230,6 +233,9 @@ func serve(file string) error {
 		return fmt.Errorf("database: %w", err)
 	}
 	defer l.Close()
+	if err := control.At(c.Database).SealKey(); err != nil {
+		return fmt.Errorf("key for sealed provider keys: %w", err)
+	}
 	s := server.New(c, l, log)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

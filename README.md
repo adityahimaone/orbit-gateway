@@ -39,7 +39,7 @@ ORBIT_GATEWAY_KEY=ogw_... ./orbit-gateway connect claude -url http://127.0.0.1:8
 | Field | Meaning |
 |---|---|
 | `providers[].endpoints` | base URL per format: `chat`, `messages`, `responses`, the same value an SDK takes |
-| `providers[].keys[].env` | name of the variable that holds the key. Keys are never written in the file. |
+| `providers[].keys[].env` | name of the variable that holds the key. Keys are never written in the file. Keys can also be added from Orbit, below. |
 | `providers[].may_train` | set `false` only when the provider's terms say it does not train on your prompts |
 | `providers[].models[]` | `price_in`, `price_out`, `price_cache_read`, `price_cache_write` in USD per million tokens |
 | `providers[].auth`, `headers`, `session_header` | for providers that differ from the default |
@@ -64,11 +64,16 @@ ORBIT_GATEWAY_KEY=ogw_... ./orbit-gateway connect claude -url http://127.0.0.1:8
 ## Changes from Orbit
 
 Off until you run `orbit-gateway manage CODE` (the code is on the Gateway page) in the folder of the database.
-Orbit can change combos, budgets, limits, on/off switches, and make or revoke agent keys. It can not change
-addresses or provider keys: it has no field for them. Each change is signed by your passkey over its exact
-text and checked here, and every result goes in the `audit` table. What was changed is kept in `control.json`
-next to the database; delete that file and restart to go back to the config file. `manage off` takes the
-right away again.
+Orbit can then add providers and provider keys, change combos, budgets, limits and on/off switches, and make or
+revoke agent keys. It can not change or remove the addresses and keys written in the config file. Each change is
+signed by your passkey over its exact text and checked here, and every result goes in the `audit` table. What
+was changed is kept in `control.json` next to the database; delete that file and restart to go back to the
+config file. `manage off` takes the right away again.
+
+A provider key typed on the page is encrypted in the browser to this machine's key (`seal.key`, made on first
+start): ECDH P-256, HKDF-SHA256, AES-256-GCM, bound to the provider's name and addresses. Orbit and
+`control.json` hold only the encrypted form. This protects a leaked database or backup; it does not protect
+against someone who can change the code of the Orbit page you type into.
 
 ## Limits
 
