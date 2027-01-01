@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/adityahimaone/orbit-gateway/internal/ledger"
 	"github.com/adityahimaone/orbit-gateway/internal/push"
 	"github.com/adityahimaone/orbit-gateway/internal/server"
+	"github.com/adityahimaone/orbit-gateway/internal/ui"
 )
 
 var version = "dev"
@@ -47,6 +49,7 @@ const help = `orbit-gateway <command>
   tail     [-config ...]                   watch requests as they finish
   backup   [-config ...] -out FILE         copy the usage database
   manage   CODE | off                      let the Gateway page of Orbit change settings
+  ui       on | off                        the same pages on this machine, with a login token
   version
 `
 
@@ -64,7 +67,7 @@ func run(args []string, out io.Writer) error {
 	}
 	cmd, rest := args[0], args[1:]
 	target := ""
-	if (cmd == "key" || cmd == "connect" || cmd == "undo" || cmd == "manage") && len(rest) > 0 {
+	if (cmd == "key" || cmd == "connect" || cmd == "undo" || cmd == "manage" || cmd == "ui") && len(rest) > 0 {
 		target, rest = rest[0], rest[1:]
 	}
 	fl := flag.NewFlagSet(cmd, flag.ContinueOnError)
@@ -148,6 +151,26 @@ func run(args []string, out io.Writer) error {
 			return err
 		}
 		return os.Chmod(*to, 0o600)
+	case cmd == "ui" && (target == "on" || target == "off"):
+		c, err := config.Load(*file, noSecrets)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(c.Database); err != nil {
+			return fmt.Errorf("no database at %s: run this in the folder the gateway runs in", c.Database)
+		}
+		if target == "off" {
+			if err := ui.Off(c.Database); err != nil {
+				return err
+			}
+			fmt.Fprintln(out, "The local page is off.")
+			return nil
+		}
+		token, err := ui.On(c.Database)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "The page is on at http://%s, on this machine only. From your computer, tunnel to it:\n  ssh -L 8788:%s user@this-machine   then open http://127.0.0.1:8788\nLogin token, shown once (run this again for a new one):\n  %s\n", c.AdminListen, c.AdminListen, token)
 	case cmd == "manage":
 		c, err := config.Load(*file, noSecrets)
 		if err != nil {
@@ -241,12 +264,34 @@ func serve(file string) error {
 	}
 	s := server.New(c, l, log)
 
+	// One change of the settings at a time: from Orbit, from the local page or from a reload.
+	var settings sync.Mutex
+	local := ui.Handler(ui.Options{Server: s, Version: version, Change: func(ctx context.Context, text string) string {
+		settings.Lock()
+		defer settings.Unlock()
+		code, next := control.Local(file, os.Getenv, text, time.Now())
+		action := "change.applied"
+		if next != nil {
+			s.SetConfig(next)
+		} else {
+			action = "change.refused"
+		}
+		log.Info(action, "from", "local-ui", "error", code)
+		if err := l.Audit(ctx, "local-ui", action, fmt.Sprintf("%s %x", code, sha256.Sum256([]byte(text)))); err != nil {
+			log.Error("audit write failed", "error", err.Error())
+		}
+		return code
+	}})
+	own := http.NewServeMux()
+	own.Handle("/admin/", s.Admin())
+	own.Handle("/", local)
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	// No write timeout: answers stream for minutes. The idle timer on the upstream bounds them.
 	public := &http.Server{Addr: c.Listen, Handler: s.Public(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute}
-	admin := &http.Server{Addr: c.AdminListen, Handler: s.Admin(), ReadHeaderTimeout: 5 * time.Second}
+	admin := &http.Server{Addr: c.AdminListen, Handler: own, ReadHeaderTimeout: 5 * time.Second}
 	failed := make(chan error, 2)
 	for _, h := range []*http.Server{public, admin} {
 		go func() {
@@ -299,6 +344,7 @@ func serve(file string) error {
 		if change == nil {
 			return
 		}
+		settings.Lock()
 		code, next := control.Accept(file, os.Getenv, *change, time.Now())
 		done = &push.Result{ID: change.ID, Error: code}
 		action := "change.applied"
@@ -307,6 +353,7 @@ func serve(file string) error {
 		} else {
 			action = "change.refused"
 		}
+		settings.Unlock()
 		log.Info(action, "change", change.ID, "error", code)
 		if err := l.Audit(ctx, "orbit", action, fmt.Sprintf("%d %s %x", change.ID, code, sha256.Sum256([]byte(change.Text)))); err != nil {
 			log.Error("audit write failed", "error", err.Error())
@@ -329,12 +376,16 @@ func serve(file string) error {
 		case <-poll.C:
 			apply()
 		case <-hup:
+			settings.Lock()
 			next, err := control.Load(file, os.Getenv)
+			if err == nil {
+				s.SetConfig(next)
+			}
+			settings.Unlock()
 			if err != nil {
 				log.Error("reload refused, keeping the old config", "error", err.Error())
 				continue
 			}
-			s.SetConfig(next)
 			log.Info("config reloaded")
 		case <-prune.C:
 			if err := l.Prune(ctx, s.Config().KeepDays); err != nil {

@@ -238,8 +238,23 @@ func Accept(file string, getenv func(string) string, ch Change, now time.Time) (
 	if err != nil || owner.verify(Challenge(owner.ID, ch.Text), ch.Proof) != nil {
 		return BadProof, nil
 	}
+	return keep(c, f, ch.Text, now)
+}
+
+// Local takes a change from the gateway's own page. Whoever calls it has already checked that the
+// owner sent it: there is no passkey for an address on this machine.
+func Local(file string, getenv func(string) string, text string, now time.Time) (string, *config.Config) {
+	c, err := config.Load(file, getenv)
+	if err != nil {
+		return Invalid, nil
+	}
+	return keep(c, At(c.Database), text, now)
+}
+
+// keep checks the settings of a change and writes them down.
+func keep(c *config.Config, f Files, text string, now time.Time) (string, *config.Config) {
 	var o Overrides
-	d := json.NewDecoder(strings.NewReader(ch.Text))
+	d := json.NewDecoder(strings.NewReader(text))
 	d.DisallowUnknownFields()
 	if d.Decode(&o) != nil {
 		return Invalid, nil
@@ -255,7 +270,7 @@ func Accept(file string, getenv func(string) string, ch Change, now time.Time) (
 		return Invalid, nil
 	}
 	tmp := f.Overrides + ".tmp"
-	if os.WriteFile(tmp, []byte(ch.Text), 0o600) != nil || os.Rename(tmp, f.Overrides) != nil {
+	if os.WriteFile(tmp, []byte(text), 0o600) != nil || os.Rename(tmp, f.Overrides) != nil {
 		return NotStored, nil
 	}
 	return Applied, c

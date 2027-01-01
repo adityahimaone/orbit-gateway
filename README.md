@@ -75,6 +75,27 @@ start): ECDH P-256, HKDF-SHA256, AES-256-GCM, bound to the provider's name and a
 `control.json` hold only the encrypted form. This protects a leaked database or backup; it does not protect
 against someone who can change the code of the Orbit page you type into.
 
+## The local page
+
+The Gateway pages of Orbit can also be served by the gateway itself, on its admin address, for use without Orbit
+or next to it. It is off until you make a login token in the folder of the database:
+
+```
+./orbit-gateway ui on     # prints the token once; run again for a new one, which ends every session
+./orbit-gateway ui off
+ssh -L 8788:127.0.0.1:8788 you@gateway-machine   # from your computer, then open http://127.0.0.1:8788
+```
+
+It answers only requests from this machine with a loopback Host header, keeps a 12 hour HttpOnly session, and
+slows down wrong tokens. Saving there needs no passkey: the token is the proof. Every change is written to the
+`audit` table as `local-ui`. A change still waiting in Orbit replaces what was saved here, because Orbit signs
+the whole set of settings. Provider keys are encrypted in the browser as on Orbit.
+
+Engine only: leave it off, or build with `go build -tags noui` to leave the page out of the binary.
+
+The page is built from the web app of Orbit and kept gzipped in `internal/ui/dist`. To update it:
+`scripts/ui.sh ../orbit` (needs Node and pnpm).
+
 ## Limits
 
 - A budget is checked before a request starts, so requests already running can pass it a little.
