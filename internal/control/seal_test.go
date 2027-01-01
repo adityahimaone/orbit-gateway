@@ -104,3 +104,23 @@ func TestProvidersAndKeysFromTheWeb(t *testing.T) {
 		}
 	}
 }
+
+// A key sealed by web/src/seal.ts of Orbit, with a private key made for this test only.
+func TestOpensWhatTheBrowserSealed(t *testing.T) {
+	files := At(t.TempDir() + "/g.db")
+	if err := os.WriteFile(files.Seal, []byte("-Lg07fD8LDpqqkGAdiMjV2Hr_rCQU2yWenSYmm25-5w"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if public, print := files.PublicKey(); public != "BDba4FcraO27H1vsc7R64GR0b7KNjXRqV-riOMkoPSPhDzGwUa4NwskU8qjpHYvWX4eFkeQzwSXtpH6gzWPqi00" || print != "1EFF A814 62A9 C9B1" {
+		t.Fatal("public key or fingerprint differ:", public, print)
+	}
+	private, err := files.private()
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoints := map[config.Format]string{config.Chat: "https://a.example/v1", config.Responses: "https://b.example/v1"}
+	const sealed = "BKHNlndKhl_3Zv-ZPQb3Y5_uqA76FelM1EQBb5UrYv53HoFRnDap-ZpJsRmJvrQNgJyGiEIg-aL_7V8sqWYGCAwA3IgsTfVaktrFGTvEQsX830TamvxmRZQJLHZv8XzW6HHmNmLWxrntYI7f4Ol8nA"
+	if got, err := open(private, sealed, sealContext("web", endpoints)); err != nil || got != "sk-from-the-browser" {
+		t.Fatal("not opened:", err)
+	}
+}
