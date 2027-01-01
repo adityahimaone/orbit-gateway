@@ -8,16 +8,21 @@ Nothing here is applied by itself. Each step changes a live system, so run it wh
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o orbit-gateway ./cmd/orbit-gateway
 sudo install -m 755 orbit-gateway /usr/local/bin/
 sudo install -d /etc/orbit-gateway
-sudo install -m 644 gateway.example.json /etc/orbit-gateway/gateway.json
-sudo install -m 600 /dev/null /etc/orbit-gateway/env      # then add the keys in an editor
+sudo install -m 644 deploy/gateway.json /etc/orbit-gateway/gateway.json   # set orbit.url
+sudo install -m 600 /dev/null /etc/orbit-gateway/env                      # the three Orbit values, see below
 sudo install -m 644 deploy/orbit-gateway.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now orbit-gateway
 ```
 
-Edit `gateway.json`: model ids from your providers, their prices, and the hashes from `orbit-gateway key new`.
-The database lands in `/var/lib/orbit-gateway/gateway.db`.
+The env file holds only what the gateway needs to reach Orbit. In the Orbit repository, run
+`node scripts/admin.mjs agent-token gateway gateway` in `worker/` (token shown once) for `ORBIT_TOKEN`;
+`ORBIT_ACCESS_ID` and `ORBIT_ACCESS_SECRET` are the Access service token for `/api/agent`.
 
-A daily copy of the usage ledger, one for each day of the week, next to the database:
+Providers, provider keys, combos and agent keys are then added on the Gateway page of Orbit. Providers can
+also be written into `gateway.json` with keys in the env file, as in `gateway.example.json`.
+
+The database lands in `/var/lib/orbit-gateway/gateway.db`. A daily copy of the usage ledger, one for each
+day of the week, next to it:
 
 ```
 sudo install -m 644 deploy/orbit-gateway-backup.service deploy/orbit-gateway-backup.timer /etc/systemd/system/
@@ -52,23 +57,18 @@ curl -s https://<orbit host>/v1/models -H "CF-Access-Client-Id: $CF_ACCESS_CLIEN
 
 To undo: delete the route. The admin port is never routed.
 
-## 3. Usage in Orbit
+## 3. Changes from Orbit
 
 Orbit receives names, counts and times: day totals, balances, and the last 100 requests without their content.
 
-The page can also change combos, budgets, switches and agent keys. To allow that, run the command it shows
-in the folder of the database, then restart:
+To let the Gateway page change providers, keys, combos, budgets and switches, run the command it shows in the
+folder of the database, then restart:
 
 ```
 sudo sh -c 'cd /var/lib/orbit-gateway && orbit-gateway manage <code> -config /etc/orbit-gateway/gateway.json'
 sudo systemctl restart orbit-gateway
 ```
 
-In the Orbit repository, run `node scripts/admin.mjs agent-token gateway gateway` in `worker/` (token shown once).
-Put it and the `/api/agent` Access service token in
-`/etc/orbit-gateway/env`, and add to `gateway.json`:
-
-```json
-"orbit": { "url": "https://<orbit host>", "token_env": "ORBIT_TOKEN",
-           "access_client_id_env": "ORBIT_ACCESS_ID", "access_client_secret_env": "ORBIT_ACCESS_SECRET" }
-```
+A key typed on the page is encrypted in the browser for this machine. Orbit keeps only the encrypted form;
+the private key is `seal.key` next to the database, which the backup does not copy. If it is lost, add the
+provider keys again. `manage` prints its fingerprint, to compare with the one on the page.

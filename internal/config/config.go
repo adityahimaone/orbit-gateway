@@ -64,6 +64,8 @@ type Provider struct {
 	// BalanceURL replaces the address of that API. The key is sent there.
 	BalanceURL string `json:"balance_url,omitempty"`
 	Disabled   bool   `json:"disabled,omitempty"`
+	// Web marks a provider made on the Gateway page of Orbit.
+	Web bool `json:"-"`
 }
 
 // Trains reports whether prompts sent to the provider may be used for training.
@@ -75,6 +77,8 @@ type Key struct {
 	Weight int    `json:"weight,omitempty"`
 
 	Secret string `json:"-"`
+	// Web marks a key added on the Gateway page. It arrives encrypted and has no env.
+	Web bool `json:"-"`
 }
 
 // Model prices are in USD per million tokens, as typed by the owner from the provider's page.
@@ -233,6 +237,9 @@ func (c *Config) Validate() error {
 				fail("provider %q: every key needs its own label", p.Name)
 			}
 			labels[k.Label] = true
+			if k.Web {
+				continue
+			}
 			if k.Env == "" {
 				fail("provider %q key %q: env is required", p.Name, k.Label)
 			} else if k.Secret == "" && !p.Disabled {
