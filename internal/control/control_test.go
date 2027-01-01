@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -153,5 +154,36 @@ func TestNoOwnerNoChange(t *testing.T) {
 	text := `{"at":1800000000}`
 	if code, _ := Accept(file, env, Change{Text: text, Proof: p.sign(t, Challenge("GW", text), 5, origin)}, time.Unix(1_800_000_000, 0)); code != BadProof {
 		t.Errorf("%q", code)
+	}
+}
+
+func TestAWindowsPasskeyWorksAndAnUnknownOneIsLeftOut(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := key.PublicKey.Bytes()
+	code := b64.EncodeToString([]byte(fmt.Sprintf(`{"origin":%q,"keys":[{"id":"odd","label":"old","kty":"EC","x":"AA","y":"AA"},{"id":"win","label":"pc","kty":"EC","x":%q,"y":%q}]}`,
+		origin, b64.EncodeToString(raw[1:49]), b64.EncodeToString(raw[49:]))))
+	o, err := ParseCode(code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(o.Keys) != 1 || o.Keys[0].ID != "win" || len(o.Skipped) != 1 || o.Skipped[0] != "old" {
+		t.Fatalf("kept %v, left out %v", o.Keys, o.Skipped)
+	}
+	challenge := Challenge(o.ID, "text")
+	client := []byte(fmt.Sprintf(`{"type":"webauthn.get","challenge":%q,"origin":%q}`, b64.EncodeToString(challenge), origin))
+	site := sha256.Sum256([]byte("orbit.example.com"))
+	data := append(append([]byte{}, site[:]...), 5, 0, 0, 0, 1)
+	h := sha256.Sum256(client)
+	digest := sha512.Sum384(append(append([]byte{}, data...), h[:]...))
+	sig, _ := ecdsa.SignASN1(rand.Reader, key, digest[:])
+	a := Assertion{ID: "win", ClientDataJSON: b64.EncodeToString(client), AuthenticatorData: b64.EncodeToString(data), Signature: b64.EncodeToString(sig)}
+	if err := o.verify(challenge, a); err != nil {
+		t.Fatal("refused", err)
+	}
+	if o.verify(Challenge(o.ID, "other"), a) == nil {
+		t.Fatal("another text passed")
 	}
 }
