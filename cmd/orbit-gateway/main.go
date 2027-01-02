@@ -330,13 +330,14 @@ func serve(file string) error {
 	poll := time.NewTicker(pollEvery)
 	defer poll.Stop()
 	var done *push.Result
+	var checking sync.Mutex
 	apply := func() {
 		cur := s.Config()
 		owner, err := control.ReadOwner(control.At(cur.Database).Owner)
 		if err != nil || cur.Orbit.URL == "" {
 			return
 		}
-		change, err := push.Poll(ctx, cur.Orbit, owner.ID, done)
+		asked, err := push.Poll(ctx, cur.Orbit, owner.ID, done)
 		if err != nil {
 			if ctx.Err() == nil {
 				log.Warn("could not ask orbit for changes", "error", err.Error())
@@ -344,6 +345,19 @@ func serve(file string) error {
 			return
 		}
 		done = nil
+		if asked.Check != "" && checking.TryLock() {
+			go func() {
+				defer checking.Unlock()
+				found, err := s.Check(ctx, asked.Check)
+				if err == nil {
+					err = push.SendCheck(ctx, s.Config().Orbit, found)
+				}
+				if err != nil && ctx.Err() == nil {
+					log.Warn("provider test failed", "provider", asked.Check, "error", err.Error())
+				}
+			}()
+		}
+		change := asked.Change
 		if change == nil {
 			return
 		}
@@ -367,6 +381,8 @@ func serve(file string) error {
 		send()
 	}
 
+	var soon <-chan time.Time
+	var told time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -395,6 +411,14 @@ func serve(file string) error {
 				log.Warn("prune failed", "error", err.Error())
 			}
 		case <-report.C:
+			go send()
+		case <-s.State.Changed:
+			// A rejected key or a combo that is down is worth a report of its own, one a minute.
+			if soon == nil {
+				soon = time.After(max(5*time.Second, time.Minute-time.Since(told)))
+			}
+		case <-soon:
+			soon, told = nil, time.Now()
 			go send()
 		}
 	}

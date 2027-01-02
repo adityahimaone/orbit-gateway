@@ -22,6 +22,18 @@ type Candidate struct {
 	Model    string
 	// Upstream is the format to speak to the provider. It equals the client format when possible.
 	Upstream config.Format
+	// Size is about how many tokens the request holds. TooLong says that it is more than the
+	// model is known to take, so this is only tried when nothing else is left.
+	Size    int
+	TooLong bool
+}
+
+// Request is what is known about a request before it is sent.
+type Request struct {
+	// Light asks the "smart" strategy for the cheapest step.
+	Light bool
+	// Size is about how many tokens it holds, 0 when unknown.
+	Size int
 }
 
 // State remembers cooldowns and latency. It is safe for concurrent use.
@@ -30,7 +42,14 @@ type State struct {
 	cool    map[string]cooldown
 	latency map[string]time.Duration // smoothed time to first byte per provider and model
 	turn    map[string]uint64
+	// short holds the smallest request that a provider and model refused for its length.
+	short   map[string]int
+	trouble map[string]Trouble
+	down    map[string]outage
 	now     func() time.Time
+
+	// Changed gets a word when there is something the owner should hear of soon.
+	Changed chan struct{}
 }
 
 type cooldown struct {
@@ -41,7 +60,8 @@ type cooldown struct {
 
 // NewState makes an empty state.
 func NewState() *State {
-	return &State{cool: map[string]cooldown{}, latency: map[string]time.Duration{}, turn: map[string]uint64{}, now: time.Now}
+	return &State{cool: map[string]cooldown{}, latency: map[string]time.Duration{}, turn: map[string]uint64{}, short: map[string]int{},
+		trouble: map[string]Trouble{}, down: map[string]outage{}, now: time.Now, Changed: make(chan struct{}, 1)}
 }
 
 // ErrUnknownModel means no combo or provider answers to the name.
@@ -79,8 +99,12 @@ type Skipped struct {
 }
 
 // Plan lists the candidates in the order they will be tried. session keeps "sticky" combos on one key.
-func (s *State) Plan(c *config.Config, combo *config.Combo, client config.Format, a *config.AgentKey, session string, light ...bool) (out []Candidate, skipped []Skipped) {
+func (s *State) Plan(c *config.Config, combo *config.Combo, client config.Format, a *config.AgentKey, session string, about ...Request) (out []Candidate, skipped []Skipped) {
 	var resting []Candidate
+	var ask Request
+	if len(about) > 0 {
+		ask = about[0]
+	}
 	steps := slices.Clone(combo.Steps)
 	switch combo.Strategy {
 	case "round_robin":
@@ -91,7 +115,7 @@ func (s *State) Plan(c *config.Config, combo *config.Combo, client config.Format
 		sort.SliceStable(steps, func(i, j int) bool { return price(c, steps[i]) < price(c, steps[j]) })
 	case "smart":
 		// A small request without tools goes to the cheapest step, the rest follows the list.
-		if len(light) > 0 && light[0] {
+		if ask.Light {
 			sort.SliceStable(steps, func(i, j int) bool { return price(c, steps[i]) < price(c, steps[j]) })
 		}
 	case "fastest":
@@ -131,7 +155,52 @@ func (s *State) Plan(c *config.Config, combo *config.Combo, client config.Format
 	if len(out) == 0 {
 		out = resting
 	}
-	return out, skipped
+	return s.fitting(out, ask.Size), skipped
+}
+
+// fitting puts the models that are too small for the request last, the largest of them first. The
+// size is an estimate, so none is left out.
+func (s *State) fitting(in []Candidate, size int) []Candidate {
+	if size <= 0 {
+		return in
+	}
+	limits := map[string]int{}
+	s.mu.Lock()
+	for i := range in {
+		c := &in[i]
+		name := c.Provider.Name + "/" + c.Model
+		limit := 0
+		if m := c.Provider.Model(c.Model); m != nil {
+			limit = m.Context
+		}
+		if short := s.short[name]; short > 0 && (limit == 0 || short <= limit) {
+			limit = short - 1
+		}
+		limits[name] = limit
+		c.Size, c.TooLong = size, limit > 0 && size > limit
+	}
+	s.mu.Unlock()
+	sort.SliceStable(in, func(i, j int) bool {
+		a, b := in[i], in[j]
+		if a.TooLong != b.TooLong {
+			return b.TooLong
+		}
+		return a.TooLong && limits[a.Provider.Name+"/"+a.Model] > limits[b.Provider.Name+"/"+b.Model]
+	})
+	return in
+}
+
+// Short remembers that a model refused a request for its length. Its key did nothing wrong.
+func (s *State) Short(c Candidate) {
+	if c.Size <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name := c.Provider.Name + "/" + c.Model
+	if had := s.short[name]; had == 0 || c.Size < had {
+		s.short[name] = c.Size
+	}
 }
 
 // pick prefers the client's own format, so nothing has to be translated. Translating into the
@@ -246,6 +315,9 @@ func (s *State) Failed(c Candidate, status int, retryAfter time.Duration) {
 		wait = min(retryAfter, 24*time.Hour)
 	}
 	s.cool[id] = cooldown{until: s.now().Add(wait), fails: cd.fails + 1, reason: reason}
+	if reason == "key rejected" || reason == "out of credit" {
+		s.mark(c.Provider.Name, c.Key.Label, reason)
+	}
 }
 
 // Worked clears the failures of a candidate and records its time to first byte.
@@ -255,7 +327,14 @@ func (s *State) Worked(c Candidate, ttfb time.Duration) {
 	id := c.Provider.Name + "\x00" + c.Key.Label
 	delete(s.cool, id)
 	delete(s.cool, id+"\x00"+c.Model)
+	if _, ok := s.trouble[id]; ok {
+		delete(s.trouble, id)
+		s.tell()
+	}
 	lk := c.Provider.Name + "/" + c.Model
+	if short := s.short[lk]; short > 0 && c.Size >= short {
+		delete(s.short, lk)
+	}
 	if old, ok := s.latency[lk]; ok {
 		ttfb = (old*7 + ttfb*3) / 10
 	}

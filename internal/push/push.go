@@ -15,6 +15,7 @@ import (
 	"github.com/adityahimaone/orbit-gateway/internal/balance"
 	"github.com/adityahimaone/orbit-gateway/internal/config"
 	"github.com/adityahimaone/orbit-gateway/internal/control"
+	"github.com/adityahimaone/orbit-gateway/internal/router"
 	"github.com/adityahimaone/orbit-gateway/internal/server"
 )
 
@@ -35,7 +36,13 @@ type Report struct {
 	// SealKey is the public key that the Gateway page encrypts new provider keys to.
 	SealKey string `json:"seal_key,omitempty"`
 	// KeyMeta says that agent keys may carry a hint and a date: older gateways refuse them.
-	KeyMeta   bool               `json:"key_meta"`
+	KeyMeta bool `json:"key_meta"`
+	// Checks says that Orbit may ask for a test of a provider's keys and its list of models, and
+	// that models may carry a context length.
+	Checks bool `json:"checks"`
+	// Problems are keys that need the owner, and Down the combos that answer nobody.
+	Problems  []router.Trouble   `json:"problems"`
+	Down      []router.Down      `json:"down"`
 	Overrides *control.Overrides `json:"overrides,omitempty"`
 }
 
@@ -57,6 +64,7 @@ type Model struct {
 	Name     string   `json:"name"`
 	PriceIn  *float64 `json:"price_in,omitempty"`
 	PriceOut *float64 `json:"price_out,omitempty"`
+	Context  int      `json:"context,omitempty"`
 }
 
 type Combo struct {
@@ -89,8 +97,9 @@ func BuildWith(ctx context.Context, s *server.Server, version string, balances a
 	if err != nil {
 		return nil, err
 	}
-	r := &Report{At: time.Now().Unix(), Version: version, KeyMeta: true, Days: days, Cooling: s.State.Health(),
+	r := &Report{At: time.Now().Unix(), Version: version, KeyMeta: true, Checks: true, Days: days, Cooling: s.State.Health(),
 		Providers: []Provider{}, Combos: []Combo{}, AgentKeys: []AgentKey{}}
+	r.Problems, r.Down = s.State.Needs()
 	for i := range c.Providers {
 		p := &c.Providers[i]
 		formats := []string{}
@@ -101,7 +110,7 @@ func BuildWith(ctx context.Context, s *server.Server, version string, balances a
 		}
 		models := []Model{}
 		for _, m := range p.Models {
-			models = append(models, Model{m.Name, m.PriceIn, m.PriceOut})
+			models = append(models, Model{m.Name, m.PriceIn, m.PriceOut, m.Context})
 		}
 		labels := []string{}
 		for _, k := range p.Keys {
@@ -152,13 +161,24 @@ type Result struct {
 	Error string `json:"error"`
 }
 
-// Poll hands over the result of the last change, if any, and returns the next one.
-func Poll(ctx context.Context, o config.Orbit, gateway string, done *Result) (*control.Change, error) {
-	var out struct {
-		Change *control.Change `json:"change"`
-	}
+// Asked is what Orbit wants next.
+type Asked struct {
+	Change *control.Change `json:"change"`
+	// Check names a provider to test. It needs no signature: a test uses the keys as the config
+	// already does, changes no setting and answers with names and numbers only.
+	Check string `json:"check"`
+}
+
+// Poll hands over the result of the last change, if any, and returns what is wanted next.
+func Poll(ctx context.Context, o config.Orbit, gateway string, done *Result) (Asked, error) {
+	var out Asked
 	err := post(ctx, o, "/api/agent/gateway/change", map[string]any{"gateway_id": gateway, "result": done}, &out)
-	return out.Change, err
+	return out, err
+}
+
+// SendCheck hands over what a test of a provider found.
+func SendCheck(ctx context.Context, o config.Orbit, c *server.Checked) error {
+	return post(ctx, o, "/api/agent/gateway/check", c, nil)
 }
 
 func post(ctx context.Context, o config.Orbit, path string, in, out any) error {

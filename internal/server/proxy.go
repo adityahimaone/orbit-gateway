@@ -54,6 +54,8 @@ type failure struct {
 	body       []byte
 	// final means the request itself is at fault, so trying elsewhere would not help.
 	final bool
+	// long means the request does not fit this model. Another one may take it, and the key is fine.
+	long bool
 }
 
 func (s *Server) proxy(client config.Format) func(http.ResponseWriter, *http.Request, *config.AgentKey) {
@@ -101,11 +103,17 @@ func (s *Server) proxy(client config.Format) func(http.ResponseWriter, *http.Req
 			judge.Strategy, judge.Steps = "fallback", combo.Steps[len(combo.Steps)-1:]
 			combo = &judge
 		}
-		plan, skipped := s.State.Plan(c, combo, client, agent, session, light(combo, body))
+		plan, skipped := s.State.Plan(c, combo, client, agent, session, router.Request{Light: light(combo, body), Size: tokens(body)})
 
 		entry := ledger.Entry{At: start, AgentKey: agent.Name, Combo: combo.Name, Client: string(client)}
 		var last failure
+		var long *failure
+		tooShort := map[string]bool{}
 		for _, cand := range plan {
+			name := cand.Provider.Name + "/" + cand.Model
+			if tooShort[name] {
+				continue
+			}
 			entry.Attempts++
 			entry.Provider, entry.KeyLabel, entry.Model, entry.Upstream = cand.Provider.Name, cand.Key.Label, cand.Model, string(cand.Upstream)
 			tried := time.Now()
@@ -118,6 +126,15 @@ func (s *Server) proxy(client config.Format) func(http.ResponseWriter, *http.Req
 				}
 				last = *fail
 				s.Log.Warn("provider failed", "provider", cand.Provider.Name, "key", cand.Key.Label, "model", cand.Model, "status", fail.status)
+				if fail.long {
+					s.State.Short(cand)
+					tooShort[name], long = true, fail
+					if cand.TooLong {
+						// The rest take even less.
+						break
+					}
+					continue
+				}
 				if fail.final {
 					break
 				}
@@ -137,9 +154,17 @@ func (s *Server) proxy(client config.Format) func(http.ResponseWriter, *http.Req
 			entry.In, entry.Out, entry.CacheRead, entry.CacheWrite = tokens.In, tokens.Out, tokens.CacheRead, tokens.CacheWrite
 			entry.CostUSD, entry.Priced, entry.Status, entry.TotalMs = cost, priced, status, time.Since(start).Milliseconds()
 			s.record(entry)
+			s.ended(c, entry.Combo, status != 502)
 			return
 		}
 
+		if long != nil && !last.final {
+			// The client can make the request shorter, so it has to hear that first.
+			entry.Status, entry.TotalMs = 400, time.Since(start).Milliseconds()
+			s.record(entry)
+			writeTooLong(w, client, gjson.GetBytes(long.body, "error.message").String())
+			return
+		}
 		status, msg := last.status, "every provider of this model failed"
 		if len(plan) == 0 {
 			status, msg = 503, "no provider is available for this model: "+reasons(skipped)
@@ -156,6 +181,10 @@ func (s *Server) proxy(client config.Format) func(http.ResponseWriter, *http.Req
 			}
 			writeError(w, client, status, "invalid_request_error", msg)
 			return
+		}
+		// Steps left out for this agent key alone say nothing about the combo.
+		if len(plan) > 0 || strings.Contains(reasons(skipped), "cooling down") {
+			s.ended(c, entry.Combo, false)
 		}
 		if status == 401 || status == 402 || status == 403 {
 			// The provider's key is at fault, not the agent's: a 401 would make the tool drop its own key.
@@ -200,19 +229,7 @@ func (s *Server) upstreamRequest(ctx context.Context, r *http.Request, cand rout
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "orbit-gateway")
-	auth := cand.Provider.Auth
-	if auth == "" {
-		auth = "bearer"
-		if cand.Upstream == config.Messages {
-			auth = "x-api-key"
-		}
-	}
-	if auth == "x-api-key" {
-		req.Header.Set("x-api-key", cand.Key.Secret)
-	} else {
-		req.Header.Set("Authorization", "Bearer "+cand.Key.Secret)
-	}
+	signIn(req, cand.Provider, cand.Upstream, cand.Key.Secret)
 	if cand.Upstream == config.Messages {
 		req.Header.Set("anthropic-version", "2023-06-01")
 		if formatOf(r.URL.Path) == config.Messages {
@@ -230,6 +247,23 @@ func (s *Server) upstreamRequest(ctx context.Context, r *http.Request, cand rout
 		req.Header.Set(h, session)
 	}
 	return req, nil
+}
+
+// signIn adds the provider key the way the provider takes it.
+func signIn(req *http.Request, p *config.Provider, f config.Format, secret string) {
+	req.Header.Set("User-Agent", "orbit-gateway")
+	auth := p.Auth
+	if auth == "" {
+		auth = "bearer"
+		if f == config.Messages {
+			auth = "x-api-key"
+		}
+	}
+	if auth == "x-api-key" {
+		req.Header.Set("x-api-key", secret)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
 }
 
 // patch puts the provider's model name into a request, and asks a chat stream to report its
@@ -300,7 +334,8 @@ func (s *Server) try(r *http.Request, c *config.Config, cand router.Candidate, c
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
 		a.close()
 		f := &failure{status: res.StatusCode, retryAfter: retryAfter(res.Header.Get("Retry-After")), body: redact(b, cand.Key.Secret)}
-		f.final = res.StatusCode == 400 || res.StatusCode == 413 || res.StatusCode == 422
+		f.long = tooLong(res.StatusCode, b)
+		f.final = !f.long && (res.StatusCode == 400 || res.StatusCode == 422)
 		if res.StatusCode < 400 {
 			f.status = 502
 		}
@@ -311,7 +346,7 @@ func (s *Server) try(r *http.Request, c *config.Config, cand router.Candidate, c
 		b, err := readAll(io.LimitReader(res.Body, maxBody), res.ContentLength)
 		if err != nil || !gjson.ValidBytes(b) || errorPayload(b) {
 			a.close()
-			return nil, &failure{status: 502}
+			return nil, &failure{status: 502, long: err == nil && tooLong(0, b), body: redact(b, cand.Key.Secret)}
 		}
 		a.body = b
 		return a, nil
@@ -326,7 +361,7 @@ func (s *Server) try(r *http.Request, c *config.Config, cand router.Candidate, c
 		if data, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:")); ok {
 			if errorPayload(bytes.TrimSpace(data)) {
 				a.close()
-				return nil, &failure{status: 502}
+				return nil, &failure{status: 502, long: tooLong(0, data), body: redact(bytes.TrimSpace(data), cand.Key.Secret)}
 			}
 			return a, nil
 		}

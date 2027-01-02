@@ -192,6 +192,14 @@ func applyProviders(c *config.Config, o Overrides) error {
 				continue
 			}
 			c.Providers[i].Disabled = p.Disabled
+			// Prices and limits for its models. The one from Orbit wins over the file.
+			for _, m := range p.Models {
+				if had := c.Providers[i].Model(m.Name); had != nil {
+					*had = m
+				} else {
+					c.Providers[i].Models = append(c.Providers[i].Models, m)
+				}
+			}
 			if err := keys(&c.Providers[i], p.Keys); err != nil {
 				return err
 			}
