@@ -38,6 +38,7 @@ ORBIT_GATEWAY_KEY=ogw_... ./orbit-gateway connect claude -url http://127.0.0.1:8
 
 | Field | Meaning |
 |---|---|
+| `limits` | `requests_per_minute` (120) for an agent key without its own, `concurrent` (16) requests of one key at a time |
 | `providers[].endpoints` | base URL per format: `chat`, `messages`, `responses`, the same value an SDK takes |
 | `providers[].keys[].env` | name of the variable that holds the key. Keys are never written in the file. Keys can also be added from Orbit, below. |
 | `providers[].may_train` | set `false` only when the provider's terms say it does not train on your prompts |

@@ -35,10 +35,19 @@ type Config struct {
 	Database    string     `json:"database"`
 	KeepDays    int        `json:"keep_days"`
 	Timeouts    Timeouts   `json:"timeouts"`
+	Limits      Limits     `json:"limits"`
 	Providers   []Provider `json:"providers"`
 	Combos      []Combo    `json:"combos"`
 	AgentKeys   []AgentKey `json:"agent_keys"`
 	Orbit       Orbit      `json:"orbit"`
+}
+
+// Limits hold for every agent key, so that a leaked one can only do so much.
+type Limits struct {
+	// RequestsPerMinute is for a key that has no limit of its own.
+	RequestsPerMinute int `json:"requests_per_minute"`
+	// Concurrent is how many requests of one key may run at the same time.
+	Concurrent int `json:"concurrent"`
 }
 
 type Timeouts struct {
@@ -163,6 +172,12 @@ func Parse(b []byte, getenv func(string) string) (*Config, error) {
 	}
 	if c.Timeouts.IdleSeconds <= 0 {
 		c.Timeouts.IdleSeconds = 180
+	}
+	if c.Limits.RequestsPerMinute <= 0 {
+		c.Limits.RequestsPerMinute = 120
+	}
+	if c.Limits.Concurrent <= 0 {
+		c.Limits.Concurrent = 16
 	}
 	if c.Orbit.IntervalSeconds < 60 {
 		c.Orbit.IntervalSeconds = 900

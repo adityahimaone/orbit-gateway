@@ -15,6 +15,7 @@ import (
 	"github.com/adityahimaone/orbit-gateway/internal/balance"
 	"github.com/adityahimaone/orbit-gateway/internal/config"
 	"github.com/adityahimaone/orbit-gateway/internal/control"
+	"github.com/adityahimaone/orbit-gateway/internal/ledger"
 	"github.com/adityahimaone/orbit-gateway/internal/router"
 	"github.com/adityahimaone/orbit-gateway/internal/server"
 )
@@ -44,6 +45,10 @@ type Report struct {
 	Problems  []router.Trouble   `json:"problems"`
 	Down      []router.Down      `json:"down"`
 	Overrides *control.Overrides `json:"overrides,omitempty"`
+	// Refused counts requests without a good key in the last hour. DefaultRPM holds for a key
+	// without a limit of its own.
+	Refused    server.Refused `json:"refused"`
+	DefaultRPM int            `json:"default_rpm"`
 }
 
 type Provider struct {
@@ -82,6 +87,8 @@ type AgentKey struct {
 	RPM            int     `json:"requests_per_minute"`
 	Hint           string  `json:"hint,omitempty"`
 	CreatedAt      int64   `json:"created_at,omitempty"`
+	// Places are the countries it was used from, the first one first.
+	Places []ledger.Place `json:"places,omitempty"`
 }
 
 // Build collects a report from the running server.
@@ -99,6 +106,7 @@ func BuildWith(ctx context.Context, s *server.Server, version string, balances a
 	}
 	r := &Report{At: time.Now().Unix(), Version: version, KeyMeta: true, Checks: true, Days: days, Cooling: s.State.Health(),
 		Providers: []Provider{}, Combos: []Combo{}, AgentKeys: []AgentKey{}}
+	r.Refused, r.DefaultRPM = s.Refused(), c.Limits.RequestsPerMinute
 	r.Problems, r.Down = s.State.Needs()
 	for i := range c.Providers {
 		p := &c.Providers[i]
@@ -127,7 +135,7 @@ func BuildWith(ctx context.Context, s *server.Server, version string, balances a
 		if err != nil {
 			return nil, err
 		}
-		r.AgentKeys = append(r.AgentKeys, AgentKey{Name: a.Name, DailyBudgetUSD: a.DailyBudgetUSD, SpentTodayUSD: spent, Disabled: a.Disabled, RPM: a.RequestsPerMinute})
+		r.AgentKeys = append(r.AgentKeys, AgentKey{Name: a.Name, DailyBudgetUSD: a.DailyBudgetUSD, SpentTodayUSD: spent, Disabled: a.Disabled, RPM: a.RequestsPerMinute, Places: s.Places(&a)})
 	}
 	r.Balances = balances
 	if r.Recent, err = s.Ledger.Recent(ctx, 100); err != nil {

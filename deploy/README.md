@@ -31,10 +31,15 @@ sudo systemctl daemon-reload && sudo systemctl enable --now orbit-gateway-backup
 
 ## 2. Public address `https://<orbit host>/v1`
 
-Do the three in this order, so `/v1` is never open without Access.
+The gateway key is the only thing a tool needs. A key is 256 random bits, kept as a hash, so it can not be guessed.
+What is left to fear is a leaked one: give each tool its own key with a daily budget and only the combos it needs.
+Every key is limited in requests a minute and at once (`limits`), and the bell of Orbit tells when a key is used from
+a new country or when refused keys keep coming.
+
+Do these in this order, so `/v1` is never open before its rules are there.
 
 1. **Zero Trust > Access > Applications > Add > Self-hosted**, domain `<orbit host>`, path `v1`, one policy with action
-   **Service Auth** and a new service token only for the gateway.
+   **Service Auth**. It keeps `/v1` shut until the last step.
 2. **Zero Trust > Networks > Tunnels > Create**, type cloudflared. Run the install command it shows on the VPS; the
    token in it goes nowhere else. Then add one public hostname: `<orbit host>`, path `^/v1/`, service
    `http://127.0.0.1:8787` (the port of `listen`). Last, point the DNS record of the host at
@@ -42,13 +47,24 @@ Do the three in this order, so `/v1` is never open without Access.
    A tunnel with a local config file works too, with the same rule before any other rule for this host.
 3. **Zone > Workers Routes**: add `<orbit host>/v1/*` with Worker **None**. The more specific route wins over the
    Worker's `/*`, so these requests go to the tunnel.
+4. **Zone > Security > WAF > Custom rules**, action Block: whatever does not carry a gateway key never reaches the VPS.
 
-Check without a token (expect 403 from Access), then with the token and a gateway key (expect the model list):
+   ```
+   http.host eq "<orbit host>" and starts_with(http.request.uri.path, "/v1/")
+   and not any(starts_with(http.request.headers["authorization"][*], "Bearer ogw_"))
+   and not any(starts_with(http.request.headers["x-api-key"][*], "ogw_"))
+   ```
+5. **Rate limiting rules**: the same host and path, 100 requests in 10 seconds per IP, Block.
+6. **Rules > Configuration rules**: the same host and path, Browser Integrity Check off. Coding tools are not browsers.
+7. In the Access application of step 1, change the policy to **Bypass**, Everyone. Only `/v1` opens. To shut it again,
+   change it back to Service Auth.
+
+Check without a key (403 from Cloudflare), with a wrong one (401 from the gateway), then with a real one (the models):
 
 ```
-curl -sI https://<orbit host>/v1/models | head -1
-curl -s https://<orbit host>/v1/models -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
-  -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" -H "Authorization: Bearer $ORBIT_GATEWAY_KEY"
+curl -s -o /dev/null -w '%{http_code}\n' https://<orbit host>/v1/models
+curl -s https://<orbit host>/v1/models -H "Authorization: Bearer ogw_wrong"
+curl -s https://<orbit host>/v1/models -H "Authorization: Bearer $ORBIT_GATEWAY_KEY"
 ```
 
 To undo: delete the route. The admin port is never routed.

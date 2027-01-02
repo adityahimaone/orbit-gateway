@@ -293,7 +293,7 @@ func serve(file string) error {
 	defer stop()
 
 	// No write timeout: answers stream for minutes. The idle timer on the upstream bounds them.
-	public := &http.Server{Addr: c.Listen, Handler: s.Public(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute}
+	public := &http.Server{Addr: c.Listen, Handler: s.Public(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10, IdleTimeout: 2 * time.Minute}
 	admin := &http.Server{Addr: c.AdminListen, Handler: own, ReadHeaderTimeout: 5 * time.Second}
 	failed := make(chan error, 2)
 	for _, h := range []*http.Server{public, admin} {
