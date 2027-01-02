@@ -125,8 +125,15 @@ func TestKeysMadeInOrbit(t *testing.T) {
 	if code, _ := accept(now.Unix()+2, `"keys":{"x":{"hash":"ogw_secret"}}`); code != Invalid {
 		t.Errorf("not a hash: %q", code)
 	}
+	// The end of a key is kept, never more of it.
+	if code, _ := accept(now.Unix()+3, `"keys":{"x":{"hash":"`+hash+`","hint":"ogw_secret"}}`); code != Invalid {
+		t.Errorf("long hint: %q", code)
+	}
+	if code, _ := accept(now.Unix()+4, `"keys":{"x":{"hash":"`+hash+`","hint":"c405","created_at":5}}`); code != Applied {
+		t.Errorf("hint: %q", code)
+	}
 	// Revoking is leaving it out.
-	if code, c := accept(now.Unix()+3, `"keys":{}`); code != Applied || len(c.AgentKeys) != 1 {
+	if code, c := accept(now.Unix()+5, `"keys":{}`); code != Applied || len(c.AgentKeys) != 1 {
 		t.Errorf("revoke: %q", code)
 	}
 }
