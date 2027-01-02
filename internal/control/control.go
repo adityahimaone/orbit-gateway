@@ -37,6 +37,10 @@ type Key struct {
 	Hash       string   `json:"hash"`
 	Combos     []string `json:"combos,omitempty"`
 	NoTraining bool     `json:"require_no_training,omitempty"`
+	// Hint is the last four characters of the key and CreatedAt when it was made, so that the
+	// owner can tell keys apart. Neither decides anything.
+	Hint      string `json:"hint,omitempty"`
+	CreatedAt int64  `json:"created_at,omitempty"`
 }
 
 // Provider switches a provider of the config file, or adds keys to it. With endpoints it is a
@@ -124,6 +128,10 @@ func Apply(c *config.Config, o Overrides) error {
 		k := o.Keys[n]
 		if h, err := hex.DecodeString(k.Hash); err != nil || len(h) != 32 {
 			return errors.New("agent key " + n + ": not a hash")
+		}
+		// A hint is never more than the end of a key, whoever sent it.
+		if len(k.Hint) > 4 {
+			return errors.New("agent key " + n + ": hint too long")
 		}
 		// A name the file has too is an error below, never a silent replacement.
 		c.AgentKeys = append(c.AgentKeys, config.AgentKey{Name: n, Hash: k.Hash, Combos: k.Combos, NoTraining: k.NoTraining})

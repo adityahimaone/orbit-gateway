@@ -34,6 +34,9 @@ import (
 
 var version = "dev"
 
+// pollEvery is how long a change signed in Orbit waits at most.
+const pollEvery = 20 * time.Second
+
 const help = `orbit-gateway <command>
 
   serve    [-config gateway.json]          run the gateway (SIGHUP reloads the config)
@@ -323,8 +326,8 @@ func serve(file string) error {
 	}
 	go send()
 
-	// Changes from Orbit are asked for every minute, only after `manage` allowed them here.
-	poll := time.NewTicker(time.Minute)
+	// Changes from Orbit are asked for every few seconds, so that a new key works almost at once, and only after `manage` allowed them here.
+	poll := time.NewTicker(pollEvery)
 	defer poll.Stop()
 	var done *push.Result
 	apply := func() {

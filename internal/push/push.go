@@ -33,7 +33,9 @@ type Report struct {
 	// GatewayID is set when the owner allowed changes from Orbit, with what they changed.
 	GatewayID string `json:"gateway_id"`
 	// SealKey is the public key that the Gateway page encrypts new provider keys to.
-	SealKey   string             `json:"seal_key,omitempty"`
+	SealKey string `json:"seal_key,omitempty"`
+	// KeyMeta says that agent keys may carry a hint and a date: older gateways refuse them.
+	KeyMeta   bool               `json:"key_meta"`
 	Overrides *control.Overrides `json:"overrides,omitempty"`
 }
 
@@ -70,6 +72,8 @@ type AgentKey struct {
 	SpentTodayUSD  float64 `json:"spent_today_usd"`
 	Disabled       bool    `json:"disabled"`
 	RPM            int     `json:"requests_per_minute"`
+	Hint           string  `json:"hint,omitempty"`
+	CreatedAt      int64   `json:"created_at,omitempty"`
 }
 
 // Build collects a report from the running server.
@@ -85,7 +89,7 @@ func BuildWith(ctx context.Context, s *server.Server, version string, balances a
 	if err != nil {
 		return nil, err
 	}
-	r := &Report{At: time.Now().Unix(), Version: version, Days: days, Cooling: s.State.Health(),
+	r := &Report{At: time.Now().Unix(), Version: version, KeyMeta: true, Days: days, Cooling: s.State.Health(),
 		Providers: []Provider{}, Combos: []Combo{}, AgentKeys: []AgentKey{}}
 	for i := range c.Providers {
 		p := &c.Providers[i]
@@ -114,7 +118,7 @@ func BuildWith(ctx context.Context, s *server.Server, version string, balances a
 		if err != nil {
 			return nil, err
 		}
-		r.AgentKeys = append(r.AgentKeys, AgentKey{a.Name, a.DailyBudgetUSD, spent, a.Disabled, a.RequestsPerMinute})
+		r.AgentKeys = append(r.AgentKeys, AgentKey{Name: a.Name, DailyBudgetUSD: a.DailyBudgetUSD, SpentTodayUSD: spent, Disabled: a.Disabled, RPM: a.RequestsPerMinute})
 	}
 	r.Balances = balances
 	if r.Recent, err = s.Ledger.Recent(ctx, 100); err != nil {
@@ -127,6 +131,10 @@ func BuildWith(ctx context.Context, s *server.Server, version string, balances a
 	}
 	if o, err := files.Read(); err == nil && o.At > 0 {
 		r.Overrides = &o
+		for i := range r.AgentKeys {
+			k := o.Keys[r.AgentKeys[i].Name]
+			r.AgentKeys[i].Hint, r.AgentKeys[i].CreatedAt = k.Hint, k.CreatedAt
+		}
 	}
 	return r, nil
 }

@@ -33,11 +33,13 @@ type Answer struct {
 	model            string
 	original, sent   []byte
 	state            any
+	// text is the number of the open text block, or -1. See fast.go.
+	text int
 }
 
 // NewAnswer keeps the state that a streamed translation carries between events.
 func NewAnswer(client, upstream config.Format, model string, original, sent []byte) *Answer {
-	return &Answer{client: client, upstream: upstream, model: model, original: original, sent: sent}
+	return &Answer{client: client, upstream: upstream, model: model, original: original, sent: sent, text: -1}
 }
 
 // Body converts a complete answer. It returns nil when the answer cannot be converted.
@@ -47,6 +49,14 @@ func (a *Answer) Body(ctx context.Context, body []byte) []byte {
 
 // Event converts one upstream data payload into complete frames for the client.
 func (a *Answer) Event(ctx context.Context, data []byte) [][]byte {
+	// Nearly every event of an answer is one more piece of text. It needs no translator: that one
+	// builds a document for each.
+	quick := a.client == config.Messages && a.upstream == config.Chat
+	if quick && a.text >= 0 {
+		if text, ok := plainText(data); ok {
+			return [][]byte{textFrame(a.text, text)}
+		}
+	}
 	line := append([]byte("data: "), data...)
 	chunks := registry.TranslateStream(ctx, formats[a.upstream], formats[a.client], a.model, a.original, a.sent, line, &a.state)
 	out := chunks[:0]
@@ -54,6 +64,9 @@ func (a *Answer) Event(ctx context.Context, data []byte) [][]byte {
 		if f := a.frame(c); f != nil {
 			out = append(out, f)
 		}
+	}
+	if quick {
+		a.text = openText(out)
 	}
 	return out
 }

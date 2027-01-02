@@ -35,15 +35,11 @@ Do the three in this order, so `/v1` is never open without Access.
 
 1. **Zero Trust > Access > Applications > Add > Self-hosted**, domain `<orbit host>`, path `v1`, one policy with action
    **Service Auth** and a new service token only for the gateway.
-2. **Cloudflare Tunnel** on the VPS, an ingress rule for this host before any other rule for it:
-
-   ```yaml
-   - hostname: <orbit host>
-     path: ^/v1/
-     service: http://127.0.0.1:8787
-   ```
-
-   The DNS record of the host must point at this tunnel.
+2. **Zero Trust > Networks > Tunnels > Create**, type cloudflared. Run the install command it shows on the VPS; the
+   token in it goes nowhere else. Then add one public hostname: `<orbit host>`, path `^/v1/`, service
+   `http://127.0.0.1:8787` (the port of `listen`). Last, point the DNS record of the host at
+   `<tunnel id>.cfargotunnel.com`, proxied. Write down the old record first: putting it back is the way back.
+   A tunnel with a local config file works too, with the same rule before any other rule for this host.
 3. **Zone > Workers Routes**: add `<orbit host>/v1/*` with Worker **None**. The more specific route wins over the
    Worker's `/*`, so these requests go to the tunnel.
 
