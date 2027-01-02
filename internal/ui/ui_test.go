@@ -195,3 +195,26 @@ func TestReadsAndChangesWithoutShowingAKey(t *testing.T) {
 		t.Fatalf("replay: %d", w.Code)
 	}
 }
+
+// The page tests a provider like Orbit does: it asks, then reads the result when it is there.
+func TestCheckNeedsSignInAndAKnownProvider(t *testing.T) {
+	h, db := page(t)
+	if r := do(h, call{method: "POST", path: "/api/m/gateway/check", body: `{"provider":"p"}`}); r.Code == 200 {
+		t.Fatal("off or signed out means no")
+	}
+	token, err := On(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := do(h, call{method: "POST", path: "/api/m/gateway/check", body: `{"provider":"p"}`}); r.Code != 401 {
+		t.Fatal(r.Code)
+	}
+	in := do(h, call{method: "POST", path: "/api/ui/login", body: `{"token":"` + token + `"}`})
+	id := in.Result().Cookies()[0].Value
+	if r := do(h, call{method: "POST", path: "/api/m/gateway/check", body: `{"provider":"nope"}`, cookie: id}); r.Code != 400 {
+		t.Fatal(r.Code)
+	}
+	if r := do(h, call{method: "GET", path: "/api/m/gateway/check/p", cookie: id}); r.Code != 200 || strings.TrimSpace(r.Body.String()) != `{"result":null}` {
+		t.Fatal(r.Code, r.Body.String())
+	}
+}
