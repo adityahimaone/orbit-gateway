@@ -37,6 +37,9 @@ type Server struct {
 	mu       sync.Mutex
 	window   map[string]*minute
 	watchers map[chan []byte]struct{}
+	running  map[string]int            // requests in progress per agent key
+	places   map[string][]ledger.Place // countries per agent key, by keyID
+	refused  refusals
 
 	// referenceURL lists public prices and limits for models whose own provider names none.
 	referenceURL string
@@ -55,11 +58,15 @@ func New(c *config.Config, l *ledger.Ledger, log *slog.Logger) *Server {
 	t.IdleConnTimeout = 5 * time.Minute
 	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	s := &Server{
-		State: router.NewState(), Ledger: l, Log: log, window: map[string]*minute{}, watchers: map[chan []byte]struct{}{}, referenceURL: reference,
+		State: router.NewState(), Ledger: l, Log: log, window: map[string]*minute{}, running: map[string]int{}, watchers: map[chan []byte]struct{}{}, referenceURL: reference,
 		// A redirect would carry the provider key to another address, so none is followed.
 		client: &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	s.cfg.Store(c)
+	s.places, _ = l.Places(context.Background())
+	if s.places == nil {
+		s.places = map[string][]ledger.Place{}
+	}
 	return s
 }
 
@@ -155,14 +162,26 @@ func (s *Server) auth(next func(http.ResponseWriter, *http.Request, *config.Agen
 		}
 		format := formatOf(r.URL.Path)
 		if found == nil || found.Disabled || key == "" {
+			s.refuse()
 			writeError(w, format, 401, "authentication_error", "unknown or disabled gateway key")
 			return
 		}
-		if found.RequestsPerMinute > 0 && !s.within(found.Name, found.RequestsPerMinute) {
+		limit := found.RequestsPerMinute
+		if limit <= 0 {
+			limit = c.Limits.RequestsPerMinute
+		}
+		if limit > 0 && !s.within(found.Name, limit) {
 			w.Header().Set("Retry-After", "60")
 			writeError(w, format, 429, "rate_limit_error", "this gateway key is over its requests per minute")
 			return
 		}
+		if !s.enter(found.Name, c.Limits.Concurrent) {
+			w.Header().Set("Retry-After", "5")
+			writeError(w, format, 429, "rate_limit_error", "this gateway key has too many requests running at once")
+			return
+		}
+		defer s.leave(found.Name)
+		s.seen(r, found)
 		next(w, r, found)
 	}
 }

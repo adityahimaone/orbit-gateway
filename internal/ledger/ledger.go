@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS daily (
   cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cost_usd REAL NOT NULL, unpriced INTEGER NOT NULL,
   PRIMARY KEY (day, agent_key, provider, model)
 );
+CREATE TABLE IF NOT EXISTS places (agent_key TEXT NOT NULL, country TEXT NOT NULL, since INTEGER NOT NULL, PRIMARY KEY (agent_key, country));
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);`
 
 const (
@@ -239,6 +240,40 @@ func (l *Ledger) Prune(ctx context.Context, keepDays int) error {
 // Backup writes a consistent copy of the database. It holds no prompts and no keys.
 func (l *Ledger) Backup(ctx context.Context, to string) error {
 	_, err := l.db.ExecContext(ctx, `VACUUM INTO ?`, to)
+	return err
+}
+
+// Place is a country that an agent key was used from.
+type Place struct {
+	Country string `json:"country"`
+	Since   int64  `json:"since"`
+}
+
+// Places returns the countries of every agent key, the first one first. Keys are named by what
+// the server calls them.
+func (l *Ledger) Places(ctx context.Context) (map[string][]Place, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT agent_key, country, since FROM places ORDER BY since, country`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]Place{}
+	for rows.Next() {
+		var key string
+		var p Place
+		if err := rows.Scan(&key, &p.Country, &p.Since); err != nil {
+			return nil, err
+		}
+		out[key] = append(out[key], p)
+	}
+	return out, rows.Err()
+}
+
+// AddPlace keeps a country a key was used from for the first time.
+func (l *Ledger) AddPlace(ctx context.Context, key string, p Place) error {
+	l.write.Lock()
+	defer l.write.Unlock()
+	_, err := l.db.ExecContext(ctx, `INSERT OR IGNORE INTO places VALUES (?,?,?)`, key, p.Country, p.Since)
 	return err
 }
 

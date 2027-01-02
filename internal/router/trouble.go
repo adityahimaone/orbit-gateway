@@ -44,6 +44,13 @@ func (s *State) tell() {
 	}
 }
 
+// Tell asks for a report soon.
+func (s *State) Tell() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tell()
+}
+
 // mark notes a key in trouble. The lock is held.
 func (s *State) mark(provider, key, reason string) {
 	id := provider + "\x00" + key
