@@ -37,6 +37,9 @@ type Server struct {
 	mu       sync.Mutex
 	window   map[string]*minute
 	watchers map[chan []byte]struct{}
+
+	// referenceURL lists public prices and limits for models whose own provider names none.
+	referenceURL string
 }
 
 type minute struct {
@@ -52,7 +55,7 @@ func New(c *config.Config, l *ledger.Ledger, log *slog.Logger) *Server {
 	t.IdleConnTimeout = 5 * time.Minute
 	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	s := &Server{
-		State: router.NewState(), Ledger: l, Log: log, window: map[string]*minute{}, watchers: map[chan []byte]struct{}{},
+		State: router.NewState(), Ledger: l, Log: log, window: map[string]*minute{}, watchers: map[chan []byte]struct{}{}, referenceURL: reference,
 		// A redirect would carry the provider key to another address, so none is followed.
 		client: &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
@@ -61,7 +64,7 @@ func New(c *config.Config, l *ledger.Ledger, log *slog.Logger) *Server {
 }
 
 // SetConfig swaps the configuration, for reloads.
-func (s *Server) SetConfig(c *config.Config) { s.cfg.Store(c) }
+func (s *Server) SetConfig(c *config.Config) { s.State.Moved(s.cfg.Swap(c), c) }
 
 // Config returns the configuration in use.
 func (s *Server) Config() *config.Config { return s.cfg.Load() }

@@ -71,7 +71,7 @@ func (s *Server) fuse(r *http.Request, c *config.Config, combo *config.Combo, cl
 	var wg sync.WaitGroup
 	for i, step := range panel {
 		one := &config.Combo{Name: combo.Name, Strategy: "fallback", Steps: []config.Step{step}}
-		plan, _ := s.State.Plan(c, one, client, agent, session)
+		plan, _ := s.State.Plan(c, one, client, agent, session, router.Request{Size: tokens(body)})
 		if len(plan) == 0 {
 			continue
 		}
@@ -102,7 +102,9 @@ func (s *Server) askOne(r *http.Request, c *config.Config, combo *config.Combo, 
 		Provider: cand.Provider.Name, KeyLabel: cand.Key.Label, Model: cand.Model, Upstream: string(cand.Upstream)}
 	a, fail := s.try(r, c, cand, client, body, false, session)
 	if fail != nil {
-		if r.Context().Err() == nil && !fail.final {
+		if fail.long {
+			s.State.Short(cand)
+		} else if r.Context().Err() == nil && !fail.final {
 			s.State.Failed(cand, fail.status, fail.retryAfter)
 		}
 		entry.Status, entry.TotalMs = max(fail.status, 502), time.Since(start).Milliseconds()

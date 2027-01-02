@@ -41,7 +41,7 @@ ORBIT_GATEWAY_KEY=ogw_... ./orbit-gateway connect claude -url http://127.0.0.1:8
 | `providers[].endpoints` | base URL per format: `chat`, `messages`, `responses`, the same value an SDK takes |
 | `providers[].keys[].env` | name of the variable that holds the key. Keys are never written in the file. Keys can also be added from Orbit, below. |
 | `providers[].may_train` | set `false` only when the provider's terms say it does not train on your prompts |
-| `providers[].models[]` | `price_in`, `price_out`, `price_cache_read`, `price_cache_write` in USD per million tokens |
+| `providers[].models[]` | `price_in`, `price_out`, `price_cache_read`, `price_cache_write` in USD per million tokens. `context` is how many tokens the model takes: a longer request goes to the other steps first. |
 | `providers[].auth`, `headers`, `session_header` | for providers that differ from the default |
 | `combos[].match` | client model names the combo answers, such as `claude-*` |
 | `combos[].compact` | shorten long tool output. It changes what the model reads, so it is off by default. |

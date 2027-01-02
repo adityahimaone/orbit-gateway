@@ -88,6 +88,8 @@ type Model struct {
 	PriceOut   *float64 `json:"price_out,omitempty"`
 	CacheRead  *float64 `json:"price_cache_read,omitempty"`
 	CacheWrite *float64 `json:"price_cache_write,omitempty"`
+	// Context is how many tokens the model takes. A longer request goes to the other steps first.
+	Context int `json:"context,omitempty"`
 }
 
 type Combo struct {

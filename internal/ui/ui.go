@@ -60,17 +60,22 @@ type handler struct {
 	balanceMu sync.Mutex
 	balances  []balance.Balance
 	balanceAt time.Time
+
+	checkMu sync.Mutex
+	checks  map[string]*server.Checked // the last test of each provider; nil while one runs
 }
 
 // Handler serves the page and its API, on a loopback address only.
 func Handler(o Options) http.Handler {
-	h := &handler{Options: o, sessions: map[string]session{}}
+	h := &handler{Options: o, sessions: map[string]session{}, checks: map[string]*server.Checked{}}
 	m := http.NewServeMux()
 	m.HandleFunc("GET /api/ui/session", h.signedIn(h.session))
 	m.HandleFunc("POST /api/ui/login", h.login)
 	m.HandleFunc("POST /api/ui/logout", h.logout)
 	m.HandleFunc("GET /api/m/gateway/list", h.signedIn(h.list))
 	m.HandleFunc("POST /api/m/gateway/change", h.signedIn(h.change))
+	m.HandleFunc("POST /api/m/gateway/check", h.signedIn(h.check))
+	m.HandleFunc("GET /api/m/gateway/check/{provider}", h.signedIn(h.checked))
 	m.HandleFunc("GET /api/events", h.signedIn(h.events))
 	missing := func(w http.ResponseWriter, _ *http.Request) { fail(w, 404, "not_found") }
 	m.HandleFunc("GET /api/", missing)
@@ -248,6 +253,42 @@ func (h *handler) change(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write(w, map[string]bool{"ok": true})
+}
+
+// check starts a test of a provider. The page asks for the result until it is there, as it does
+// in Orbit.
+func (h *handler) check(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Provider string `json:"provider"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&in) != nil || h.Server.Config().Provider(in.Provider) == nil {
+		fail(w, 400, "invalid_input")
+		return
+	}
+	h.checkMu.Lock()
+	defer h.checkMu.Unlock()
+	if had, ok := h.checks[in.Provider]; !ok || had != nil {
+		h.checks[in.Provider] = nil
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			found, err := h.Server.Check(ctx, in.Provider)
+			h.checkMu.Lock()
+			defer h.checkMu.Unlock()
+			if err != nil {
+				delete(h.checks, in.Provider)
+				return
+			}
+			h.checks[in.Provider] = found
+		}()
+	}
+	write(w, map[string]bool{"ok": true})
+}
+
+func (h *handler) checked(w http.ResponseWriter, r *http.Request) {
+	h.checkMu.Lock()
+	defer h.checkMu.Unlock()
+	write(w, map[string]any{"result": h.checks[r.PathValue("provider")]})
 }
 
 // events tells the page when the settings changed.
