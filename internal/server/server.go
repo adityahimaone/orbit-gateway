@@ -208,10 +208,27 @@ func (s *Server) models(w http.ResponseWriter, _ *http.Request, a *config.AgentK
 		OwnedBy string `json:"owned_by"`
 	}
 	list := []model{}
+	seen := map[string]bool{}
+	add := func(n, owner string) {
+		if !seen[n] {
+			seen[n] = true
+			list = append(list, model{n, "model", "model", n, owner})
+		}
+	}
 	for i := range c.Combos {
 		if router.Allowed(a, &c.Combos[i]) {
-			n := c.Combos[i].Name
-			list = append(list, model{n, "model", "model", n, "orbit-gateway"})
+			add(c.Combos[i].Name, "orbit-gateway")
+		}
+	}
+	// A key limited to combos may not name a model directly, so none is offered to it.
+	if len(a.Combos) == 0 {
+		for _, p := range c.Providers {
+			if p.Disabled || (a.NoTraining && p.Trains()) {
+				continue
+			}
+			for _, m := range p.Models {
+				add(p.Name+"/"+m.Name, p.Name)
+			}
 		}
 	}
 	writeJSON(w, 200, map[string]any{"object": "list", "data": list, "has_more": false})

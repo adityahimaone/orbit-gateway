@@ -3,6 +3,8 @@
 A small AI model gateway: one address for every coding tool, API keys only, part of [Orbit](https://github.com/adityahimaone/orbit).
 
 - `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, `/v1/messages/count_tokens`, `/v1/embeddings`, `/v1/models`
+- `/v1/models` lists the combos and, for a key without a combo list, every `provider/model` of the
+  providers it may use
 - Same format in and out is passed through. Different formats are translated by the translators of
   [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) (MIT), pinned in `go.mod`.
 - Combos with `fallback`, `round_robin`, `sticky`, `cheapest`, `fastest`, `smart` and `fusion`; several keys per provider with weights

@@ -392,8 +392,43 @@ func TestCountTokensAndModels(t *testing.T) {
 	}
 	defer res.Body.Close()
 	var v struct{ Data []struct{ ID string } }
-	if json.NewDecoder(res.Body).Decode(&v) != nil || len(v.Data) != 1 || v.Data[0].ID != "main" {
+	if json.NewDecoder(res.Body).Decode(&v) != nil || len(v.Data) != 3 || v.Data[0].ID != "main" {
 		t.Fatal(v)
+	}
+}
+
+func TestModelsListsOnlyWhatTheKeyMayName(t *testing.T) {
+	a := upstream(t, chatOK)
+	no := false
+	for _, tc := range []struct {
+		name string
+		edit func(*config.Config)
+		want string
+	}{
+		{"open key", nil, "main a/m-a b/m-b"},
+		{"combo key", func(c *config.Config) { c.AgentKeys[0].Combos = []string{"main"} }, "main"},
+		{"switched off", func(c *config.Config) { c.Providers[0].Disabled = true }, "main b/m-b"},
+		{"no training", func(c *config.Config) {
+			c.AgentKeys[0].NoTraining = true
+			c.Providers[1].MayTrain = &no
+		}, "main b/m-b"},
+	} {
+		h, _ := gateway(t, a, a, tc.edit)
+		req, _ := http.NewRequest("GET", h.URL+"/v1/models", nil)
+		req.Header.Set("x-api-key", testKey)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		var ids []string
+		for _, id := range gjson.GetBytes(body, "data.#.id").Array() {
+			ids = append(ids, id.String())
+		}
+		if got := strings.Join(ids, " "); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
